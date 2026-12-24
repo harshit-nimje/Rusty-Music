@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Rustify audio</title>
+<script>
+// Hidden page: only hosts the official Web Playback SDK. All UI is native.
+const send = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
+let player, waiting = [];
+window.giveToken = t => waiting.splice(0).forEach(cb => cb(t));
+window.control = (name, value) => {
+  if (!player) return;
+  if (name === 'toggle') player.togglePlay();
+  if (name === 'next') player.nextTrack();
+  if (name === 'prev') player.previousTrack();
+  if (name === 'seek') player.seek(value);
+  if (name === 'volume') player.setVolume(value);
+};
+window.onSpotifyWebPlaybackSDKReady = () => {
+  player = new Spotify.Player({
+    name: 'Rustify', volume: 0.7,
+    getOAuthToken: cb => { waiting.push(cb); send({ type: 'token' }); }
+  });
+  for (const e of ['initialization_error', 'authentication_error', 'account_error', 'playback_error'])
+    player.addListener(e, x => send({ type: 'error', message: e + ': ' + x.message }));
+  player.addListener('ready', d => send({ type: 'ready', device: d.device_id }));
+  player.addListener('not_ready', () => send({ type: 'ready', device: '' }));
+  player.addListener('player_state_changed', s => {
+    if (!s) return;
+    const t = s.track_window.current_track;
+    send({ type: 'state', paused: s.paused, position: s.position, duration: s.duration,
+      title: t.name, artist: t.artists.map(a => a.name).join(', '), album: t.album.name,
+      uri: t.uri, art: (t.album.images[0] || {}).url || '' });
+  });
+  player.connect();
+};
+const sdk = document.createElement('script');
+sdk.src = 'https://sdk.scdn.co/spotify-player.js';
+sdk.onerror = () => send({ type: 'error', message: 'Could not load the Spotify player.' });
+document.head.append(sdk);
+</script>
