@@ -22,7 +22,7 @@ jobs:
         env:
           SLINT_BACKEND: winit-software
         run: |
-          $p = Start-Process target/release/rustify.exe -ArgumentList '--demo' -PassThru
+          $p = Start-Process target/release/rusty-music.exe -ArgumentList '--demo' -PassThru
           Start-Sleep 8
           if ($p.HasExited) { throw "App exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id
@@ -30,9 +30,9 @@ jobs:
         shell: pwsh
         env:
           SLINT_BACKEND: winit-software
-          RUSTIFY_FAKE_SESSION: "1"
+          RUSTY_MUSIC_FAKE_SESSION: "1"
         run: |
-          $p = Start-Process target/release/rustify.exe -PassThru -RedirectStandardError err.txt
+          $p = Start-Process target/release/rusty-music.exe -PassThru -RedirectStandardError err.txt
           $null = $p.Handle
           Start-Sleep 20
           $died = $p.HasExited
@@ -44,13 +44,13 @@ jobs:
             Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List Message
             throw "The hidden player page never asked for a token"
           }
-      - run: copy target\release\rustify.exe Rustify.exe
+      - run: copy target\release\rusty-music.exe RustyMusic.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: Rustify-windows-x64
-          path: Rustify.exe
+          name: Rusty-Music-windows-x64
+          path: RustyMusic.exe
       - name: Publish release for version tags
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME Rustify.exe --generate-notes
+        run: gh release create $env:GITHUB_REF_NAME RustyMusic.exe --generate-notes

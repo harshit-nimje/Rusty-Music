@@ -73,7 +73,7 @@ pub fn serve(callback: Sender<String>) -> std::io::Result<()> {
                 let path = request.split_whitespace().nth(1).unwrap_or("/");
                 let body = if let Some(query) = path.strip_prefix("/callback?") {
                     let _ = callback.send(query.to_string());
-                    "<p style=\"font:20px system-ui\">You can close this tab and return to Rustify.</p>"
+                    "<p style=\"font:20px system-ui\">You can close this tab and return to Rusty Music.</p>"
                 } else {
                     PLAYER_PAGE
                 };
@@ -193,6 +193,16 @@ impl Api {
             .map_err(|e| e.to_string())?;
         check(res.status().as_u16())?;
         res.body_mut().read_json().map_err(|e| e.to_string())
+    }
+
+    pub fn add_to_queue(&self, device: &str, uri: &str) -> Result<(), String> {
+        let auth = format!("Bearer {}", self.token()?);
+        let res = agent()
+            .post(format!("https://api.spotify.com/v1/me/player/queue?uri={uri}&device_id={device}"))
+            .header("Authorization", &auth)
+            .send_empty()
+            .map_err(|e| e.to_string())?;
+        check(res.status().as_u16())
     }
 
     pub fn play(&self, device: &str, uris: &[String], at: usize) -> Result<(), String> {

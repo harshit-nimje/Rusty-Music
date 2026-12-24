@@ -1,4 +1,4 @@
-//! Audio runs in a child process (`rustify --audio`) that hosts the playback SDK in a hidden
+//! Audio runs in a child process (`rusty-music --audio`) that hosts the playback SDK in a hidden
 //! WebView2 window. Scripts go in on stdin, page messages come out on stdout, one per line.
 //! A crash there is reported in the UI instead of taking the whole app down.
 
@@ -14,7 +14,7 @@ mod imp {
     use tao::event::Event;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::window::WindowBuilder;
-    use wry::{WebContext, WebViewBuilder};
+    use wry::{MemoryUsageLevel, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
     fn error(message: String) -> String {
         serde_json::json!({ "type": "error", "message": message }).to_string()
@@ -72,17 +72,24 @@ mod imp {
             // The app closed the pipe, so there is nothing left to play for.
             let _ = proxy.send_event(None);
         });
-        let window = WindowBuilder::new().with_title("Rustify audio").with_visible(false).build(&events)?;
+        let window = WindowBuilder::new().with_title("Rusty Music audio").with_visible(false).build(&events)?;
         // Keep browser data in AppData, not in a folder beside the exe.
-        let data = std::env::var_os("LOCALAPPDATA")
-            .map(|dir| std::path::PathBuf::from(dir).join("Rustify"));
+        let data = Some(crate::store::data_dir());
         let mut context = WebContext::new(data);
+        // These replace wry's default arguments, so its two defaults are repeated first.
         let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                 --autoplay-policy=no-user-gesture-required --disable-gpu --renderer-process-limit=1 \
+                 --disable-extensions --disable-background-networking --js-flags=--max-old-space-size=64",
+            )
             .with_url("http://127.0.0.1:8888/")
             .with_autoplay(true)
             .with_ipc_handler(|req| emit(req.body()))
             .build(&window)
             .inspect_err(|e| emit(&error(format!("WebView2 failed to start: {e}"))))?;
+        // Ask WebView2 to give memory back; the page only relays the player.
+        let _ = view.set_memory_usage_level(MemoryUsageLevel::Low);
         events.run(move |event, _, flow| {
             let _keep = &window;
             *flow = ControlFlow::Wait;

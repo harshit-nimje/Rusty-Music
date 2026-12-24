@@ -6,6 +6,7 @@ mod audio;
 mod demo;
 mod home;
 mod lyrics;
+mod stats;
 mod store;
 
 use api::{Api, List, Song};
@@ -35,6 +36,9 @@ struct Shared {
     lists: Mutex<Vec<List>>,
     shelves: Mutex<Vec<home::Shelf>>,
     queue: Mutex<Vec<Song>>,
+    /// Demo mode's own "add to queue" list; Spotify keeps the real one.
+    up_next: Mutex<Vec<Song>>,
+    stats: Mutex<stats::Stats>,
     art: art::Art,
     audio: Mutex<Option<audio::Audio>>,
     generation: AtomicU64,
@@ -62,9 +66,39 @@ fn row(ctx: &Ctx, s: &Song) -> Track {
         album: s.album.as_str().into(),
         time: clock(s.ms),
         uri: s.uri.as_str().into(),
+        ms: s.ms as i32,
         art_url: s.art_url.as_str().into(),
         art: image_for(ctx, &s.art_url),
     }
+}
+
+fn song_of(t: &Track) -> Song {
+    Song {
+        title: t.title.to_string(),
+        artist: t.artist.to_string(),
+        album: t.album.to_string(),
+        ms: t.ms.max(0) as u64,
+        uri: t.uri.to_string(),
+        art_url: t.art_url.to_string(),
+    }
+}
+
+fn show_stats(ui: &App, ctx: &Ctx) {
+    let s = ctx.stats.lock().unwrap();
+    let bars = |map| {
+        let top = stats::top(map);
+        let most = top.first().map_or(1, |t| t.1) as f32;
+        let rows: Vec<Stat> = top
+            .into_iter()
+            .map(|(name, n)| Stat { name: name.into(), count: n as i32, share: n as f32 / most })
+            .collect();
+        ModelRc::from(Rc::new(VecModel::from(rows)))
+    };
+    ui.set_stat_minutes((s.ms / 60_000).to_string().into());
+    ui.set_stat_plays(s.songs.values().sum::<u64>().to_string().into());
+    ui.set_stat_artists(s.artists.len().to_string().into());
+    ui.set_top_songs(bars(&s.songs));
+    ui.set_top_artists(bars(&s.artists));
 }
 
 fn show_songs(ui: &App, ctx: &Ctx, songs: Vec<Song>) {
@@ -100,7 +134,14 @@ fn show_shelves(ui: &App, ctx: &Ctx, shelves: Vec<home::Shelf>) {
                         home::Item::Song(s) => (&s.title, &s.artist, &s.art_url),
                         home::Item::List(l) => (&l.name, &l.info, &l.art_url),
                     };
+                    let (uri, ms, artist) = match item {
+                        home::Item::Song(s) => (s.uri.as_str(), s.ms, s.artist.as_str()),
+                        home::Item::List(_) => ("", 0, ""),
+                    };
                     Card {
+                        uri: uri.into(),
+                        ms: ms as i32,
+                        artist: artist.into(),
                         title: title.as_str().into(),
                         sub: sub.as_str().into(),
                         art_url: url.as_str().into(),
@@ -183,14 +224,23 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
         "recent" => "Recent",
         "playlists" => "Playlists",
         "search" => "Search",
+        "queue" => "Queue",
+        "stats" => "Your stats",
         _ => "About",
     };
     ui.set_headline(title.into());
     show_songs(ui, ctx, Vec::new());
+    if page == "stats" {
+        return show_stats(ui, ctx);
+    }
     if ctx.demo.load(Ordering::SeqCst) {
         match page {
             "playlists" => show_lists(ui, ctx, demo::lists()),
             "about" | "search" => {}
+            "queue" => {
+                let next = ctx.up_next.lock().unwrap().clone();
+                show_songs(ui, ctx, next);
+            }
             "home" => show_shelves(ui, ctx, home::demo()),
             _ => show_songs(ui, ctx, demo::songs()),
         }
@@ -223,6 +273,12 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
             ui,
             ctx,
             |api| Ok(api::songs(&api.get("/me/player/recently-played?limit=50")?["items"])),
+            |ui, ctx, songs| show_songs(ui, ctx, songs),
+        ),
+        "queue" => load(
+            ui,
+            ctx,
+            |api| Ok(api::songs(&api.get("/me/player/queue")?["queue"])),
             |ui, ctx, songs| show_songs(ui, ctx, songs),
         ),
         "playlists" => load(
@@ -258,7 +314,7 @@ fn start_audio(ui: Weak<App>, ctx: Ctx) {
 fn on_message(ui: &Weak<App>, ctx: &Ctx, msg: Value) {
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_string();
     // The CI startup test reads this to confirm the hidden page is alive.
-    if std::env::var_os("RUSTIFY_FAKE_SESSION").is_some() {
+    if std::env::var_os("RUSTY_MUSIC_FAKE_SESSION").is_some() {
         eprintln!("audio message: {msg}");
     }
     match msg["type"].as_str() {
@@ -271,7 +327,12 @@ fn on_message(ui: &Weak<App>, ctx: &Ctx, msg: Value) {
                 }
             });
         }
-        Some("ready") => ctx.play.lock().unwrap().device = text("device"),
+        Some("ready") => {
+            ctx.play.lock().unwrap().device = text("device");
+            // A new player starts at its own volume; put the slider's back.
+            let ctx = ctx.clone();
+            on_ui(ui, move |ui| run(&ctx, format!("control('volume', {})", ui.get_volume())));
+        }
         Some("error") => {
             let message = text("message");
             on_ui(ui, move |ui| ui.set_status(message.into()));
@@ -309,28 +370,70 @@ fn run(ctx: &Ctx, script: String) {
     }
 }
 
-fn load_lyrics(ui: &App, ctx: &Ctx) {
-    let now = ui.get_now();
-    let lines = if ctx.demo.load(Ordering::SeqCst) {
-        lyrics::parse(demo::LYRICS)
-    } else {
-        lyrics::load(&now.artist, &now.title)
-    };
-    let rows: Vec<LyricLine> = lines
+/// Splits a line into rows that fit the lyrics column.
+fn wrap(words: &[lyrics::Word]) -> Vec<Vec<LyricWord>> {
+    let mut rows: Vec<Vec<LyricWord>> = vec![Vec::new()];
+    let mut used = 0;
+    for w in words {
+        let len = w.text.chars().count() + 1;
+        if used + len > 20 && used > 0 {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        used += len;
+        let word = LyricWord { text: w.text.as_str().into(), start: w.start as i32, end: w.end as i32 };
+        rows.last_mut().unwrap().push(word);
+    }
+    rows
+}
+
+fn show_lyrics(ui: &App, found: lyrics::Lyrics, hint: &str) {
+    let mut top = 0;
+    let rows: Vec<LyricLine> = found
+        .lines
         .iter()
-        .map(|l| LyricLine {
-            start: l.start as i32,
-            words: ModelRc::from(Rc::new(VecModel::from(
-                l.words
-                    .iter()
-                    .map(|w| LyricWord { text: w.text.as_str().into(), start: w.start as i32, end: w.end as i32 })
-                    .collect::<Vec<_>>(),
-            ))),
+        .map(|l| {
+            let wrapped: Vec<LyricRow> = wrap(&l.words)
+                .into_iter()
+                .map(|words| LyricRow { words: ModelRc::from(Rc::new(VecModel::from(words))) })
+                .collect();
+            let height = wrapped.len() as i32 * 42 + 26;
+            let line = LyricLine { start: l.start as i32, top, height, rows: ModelRc::from(Rc::new(VecModel::from(wrapped))) };
+            top += height;
+            line
         })
         .collect();
-    ui.set_lyrics_hint(format!("Put a file named \"{}\" in the lyrics folder.", lyrics::file_name(&now.artist, &now.title)).into());
+    ui.set_lyrics_hint(hint.into());
+    ui.set_lyrics_plain(found.plain.into());
     ui.set_lyric_line(-1);
+    ui.set_lyric_top(0);
     ui.set_lyrics(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
+fn load_lyrics(ui: &App, ctx: &Ctx) {
+    let now = ui.get_now();
+    if ctx.demo.load(Ordering::SeqCst) {
+        return show_lyrics(ui, lyrics::Lyrics { lines: lyrics::parse(demo::LYRICS), plain: String::new() }, "");
+    }
+    if now.uri.is_empty() {
+        return show_lyrics(ui, Default::default(), "Play a song to see its lyrics.");
+    }
+    show_lyrics(ui, Default::default(), "Finding lyrics…");
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = lyrics::load(&now.artist, &now.title, now.ms.max(0) as u64);
+        on_ui(&weak, move |ui| {
+            // The song may have changed while this was downloading.
+            if ui.get_now().uri != now.uri {
+                return;
+            }
+            match result {
+                Ok(found) if found == Default::default() => show_lyrics(&ui, found, "No lyrics found for this song."),
+                Ok(found) => show_lyrics(&ui, found, ""),
+                Err(_) => show_lyrics(&ui, Default::default(), "Couldn't reach the lyrics service. Close and reopen to retry."),
+            }
+        });
+    });
 }
 
 fn play_index(ui: &App, ctx: &Ctx, index: usize) {
@@ -369,6 +472,17 @@ fn position(p: &Playback) -> u64 {
 }
 
 fn step_demo(ui: &App, ctx: &Ctx, by: isize) {
+    let queued = {
+        let mut next = ctx.up_next.lock().unwrap();
+        (by > 0 && !next.is_empty()).then(|| next.remove(0))
+    };
+    if let Some(song) = queued {
+        ui.set_now(row(ctx, &song));
+        ui.set_playing(true);
+        let mut p = ctx.play.lock().unwrap();
+        (p.position, p.duration, p.since, p.paused) = (0, song.ms, Instant::now(), false);
+        return;
+    }
     let queue = ctx.queue.lock().unwrap().clone();
     if queue.is_empty() {
         return;
@@ -399,8 +513,7 @@ fn open_list(ui: &App, ctx: &Ctx, list: List) {
 
 /// A windowed exe has no console, so failures are written to a file the user can send.
 fn log_path() -> std::path::PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(Into::into).unwrap_or_else(std::env::temp_dir);
-    std::path::PathBuf::from(base).join("Rustify").join("crash.log")
+    store::data_dir().join("crash.log")
 }
 
 fn log_panics() {
@@ -417,7 +530,7 @@ fn log_panics() {
 
 fn saved_session() -> Option<(String, String)> {
     // CI uses a fake session to exercise the signed-in startup path.
-    if std::env::var_os("RUSTIFY_FAKE_SESSION").is_some() {
+    if std::env::var_os("RUSTY_MUSIC_FAKE_SESSION").is_some() {
         return Some(("fake-client".into(), "fake-refresh".into()));
     }
     store::load()
@@ -451,6 +564,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lists: Default::default(),
         shelves: Default::default(),
         queue: Default::default(),
+        up_next: Default::default(),
+        stats: Mutex::new(stats::Stats::load()),
         art,
         audio: Default::default(),
         generation: Default::default(),
@@ -492,6 +607,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     store::save(&id, &refresh);
                     let ctx = ctx.clone();
                     ctx.demo.store(false, Ordering::SeqCst);
+                    *ctx.stats.lock().unwrap() = stats::Stats::load();
                     on_ui(&weak, move |ui| {
                         start_audio(ui.as_weak(), ctx.clone());
                         enter(&ui, &ctx);
@@ -503,6 +619,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     on!(on_demo, |ui, ctx| {
         ctx.demo.store(true, Ordering::SeqCst);
+        *ctx.stats.lock().unwrap() = Default::default();
         enter(&ui, &ctx);
         play_from(&ui, &ctx, demo::songs(), 0);
     });
@@ -644,20 +761,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_volume(value);
         run(&ctx, format!("control('volume', {value})"));
     });
-    on!(on_open_link, |ui, _ctx| {
-        if let Some(id) = ui.get_now().uri.strip_prefix("spotify:track:") {
-            let _ = open::that(format!("https://open.spotify.com/track/{id}"));
+    on!(on_play_track, |ui, ctx, track| {
+        // Carry on through the list on screen; a song picked elsewhere plays on its own.
+        let at = ctx.songs.lock().unwrap().iter().position(|s| s.uri == track.uri.as_str());
+        match at {
+            Some(at) => play_index(&ui, &ctx, at),
+            None => play_from(&ui, &ctx, vec![song_of(&track)], 0),
         }
     });
-
-    on!(on_show_lyrics, |ui, ctx| {
-        load_lyrics(&ui, &ctx);
-        ui.set_lyrics_open(true);
+    on!(on_queue_track, |ui, ctx, track| {
+        let song = song_of(&track);
+        if ctx.demo.load(Ordering::SeqCst) {
+            ctx.up_next.lock().unwrap().push(song);
+            ui.invoke_toast("Added to queue".into());
+            return;
+        }
+        let device = ctx.play.lock().unwrap().device.clone();
+        if device.is_empty() {
+            ui.invoke_toast("The player is still starting".into());
+            return;
+        }
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        std::thread::spawn(move || {
+            let result = ctx.api.add_to_queue(&device, &song.uri);
+            on_ui(&weak, move |ui| match result {
+                Ok(()) => ui.invoke_toast("Added to queue".into()),
+                Err(e) => ui.invoke_toast(e.into()),
+            });
+        });
     });
-    on!(on_open_lyrics_folder, |_ui, _ctx| {
-        let dir = lyrics::folder();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = open::that(dir);
+    on!(on_open_track, |_ui, _ctx, track| {
+        if let Some(id) = track.uri.strip_prefix("spotify:track:") {
+            let _ = open::that(format!("https://open.spotify.com/track/{id}"));
+        }
     });
 
     // Word highlighting needs a faster clock, but only while the lyrics are open.
@@ -667,7 +803,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut song = slint::SharedString::default();
         karaoke.start(TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
             let Some(ui) = weak.upgrade() else { return };
-            if !ui.get_lyrics_open() {
+            if !(ui.get_expanded() && ui.get_lyrics_open()) {
                 song = Default::default();
                 return;
             }
@@ -684,6 +820,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .last()
                 .map_or(-1, |i| i as i32);
             ui.set_lyric_line(current);
+            ui.set_lyric_top(lines.row_data(current.max(0) as usize).map_or(0, |l| l.top));
         });
     }
 
@@ -693,6 +830,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (weak, ctx) = (ui.as_weak(), ctx.clone());
         ticker.start(TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_playing() {
+                let now = ui.get_now();
+                let mut stats = ctx.stats.lock().unwrap();
+                if stats.tick(&now.uri, &now.title, &now.artist, 250) && !ctx.demo.load(Ordering::SeqCst) {
+                    stats.save();
+                }
+            }
             let p = ctx.play.lock().unwrap();
             if p.duration > 0 {
                 let at = position(&p);
@@ -713,5 +857,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     ui.run()?;
+    if !ctx.demo.load(Ordering::SeqCst) {
+        ctx.stats.lock().unwrap().save();
+    }
     Ok(())
 }

@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Rustify audio</title>
+<title>Rusty Music audio</title>
 <script>
 // Hidden page: only hosts the official Web Playback SDK. All UI is native.
 const send = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
@@ -16,7 +16,7 @@ window.control = (name, value) => {
 };
 window.onSpotifyWebPlaybackSDKReady = () => {
   player = new Spotify.Player({
-    name: 'Rustify', volume: 0.7,
+    name: 'Rusty Music', volume: 0.7,
     getOAuthToken: cb => { waiting.push(cb); send({ type: 'token' }); }
   });
   for (const e of ['initialization_error', 'authentication_error', 'account_error', 'playback_error'])

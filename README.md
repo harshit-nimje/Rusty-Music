@@ -1,12 +1,12 @@
-# Rustify
+# Rusty Music
 
 A light desktop player for Spotify Premium, with a native Rust interface.
 Unofficial hobby project. Not affiliated with or endorsed by Spotify.
 
 ## Get it (Windows 10/11, 64-bit)
 
-Open **Actions → Windows build → latest run** and download `Rustify-windows-x64`.
-Unzip and run `Rustify.exe`. There is no installer.
+Open **Actions → Windows build → latest run** and download `Rusty-Music-windows-x64`.
+Unzip and run `RustyMusic.exe`. There is no installer.
 
 - Audio uses the Microsoft WebView2 runtime, which Windows 11 and most Windows 10 machines already have.
 - The exe is unsigned, so SmartScreen may warn you: **More info → Run anyway**.
@@ -15,14 +15,14 @@ Unzip and run `Rustify.exe`. There is no installer.
 
 1. Create an app at <https://developer.spotify.com/dashboard> with redirect URI
    `http://127.0.0.1:8888/callback`, ticking **Web API** and **Web Playback SDK**.
-2. Paste its Client ID into Rustify and approve in your browser.
+2. Paste its Client ID into Rusty Music and approve in your browser.
 
-`Rustify.exe --demo` opens the interface with made-up data.
+`RustyMusic.exe --demo` opens the interface with made-up data.
 
 ### Lyrics
 
-Spotify's public API has no lyrics, so the lyrics page reads your own `.lrc` files (line or word
-timing). Press **Lyrics**, then **Open lyrics folder**, and name the file as the page shows.
+Fetched live from [LRCLIB](https://lrclib.net) and cached. Your own `Artist - Title.lrc` file in
+`%LOCALAPPDATA%\Rusty Music\lyrics` takes priority.
 
 Keys: `Space` play/pause, `Ctrl+K` search, `Esc` close now playing.
 

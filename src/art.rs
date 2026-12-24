@@ -5,7 +5,9 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
 pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
-const LIMIT: usize = 400;
+const LIMIT: usize = 160;
+/// Larger downloads are shrunk to this many pixels a side.
+const SIDE: u32 = 320;
 
 pub struct Art {
     cache: Arc<Mutex<HashMap<String, Option<Pixels>>>>,
@@ -18,7 +20,7 @@ impl Art {
         let (jobs, queue) = channel::<String>();
         let queue = Arc::new(Mutex::new(queue));
         let done = Arc::new(done);
-        for _ in 0..4 {
+        for _ in 0..2 {
             let (queue, cache, done) = (queue.clone(), cache.clone(), done.clone());
             std::thread::spawn(move || loop {
                 let next = queue.lock().unwrap().recv();
@@ -47,7 +49,8 @@ impl Art {
             Some(found) => found.clone(),
             None => {
                 if cache.len() >= LIMIT {
-                    cache.clear();
+                    // Keep the in-flight markers so nothing is downloaded twice.
+                    cache.retain(|_, v| v.is_none());
                 }
                 cache.insert(url.to_string(), None);
                 let _ = self.jobs.send(url.to_string());
@@ -63,7 +66,11 @@ fn load(url: &str) -> Option<Pixels> {
     }
     let mut res = ureq::get(url).call().ok()?;
     let bytes = res.body_mut().read_to_vec().ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let mut img = image::load_from_memory(&bytes).ok()?;
+    if img.width() > SIDE || img.height() > SIDE {
+        img = img.thumbnail(SIDE, SIDE);
+    }
+    let img = img.to_rgba8();
     Some(Pixels::clone_from_slice(img.as_raw(), img.width(), img.height()))
 }
 
