@@ -25,6 +25,19 @@ jobs:
           Start-Sleep 8
           if ($p.HasExited) { throw "App exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id
+      - name: Smoke test (signed-in startup with hidden audio window)
+        shell: pwsh
+        env:
+          SLINT_BACKEND: winit-software
+          RUSTIFY_FAKE_SESSION: "1"
+        run: |
+          $p = Start-Process target/release/rustify.exe -PassThru -RedirectStandardError err.txt
+          $null = $p.Handle
+          Start-Sleep 20
+          $died = $p.HasExited
+          if (-not $died) { Stop-Process -Id $p.Id }
+          Get-Content err.txt
+          if ($died) { throw ("App crashed, exit code 0x{0:X8}" -f $p.ExitCode) }
       - run: copy target\release\rustify.exe Rustify.exe
       - uses: actions/upload-artifact@v4
         with:

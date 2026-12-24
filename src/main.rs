@@ -299,7 +299,34 @@ fn step_demo(ui: &App, ctx: &Ctx, by: isize) {
     play_index(ui, ctx, (at as isize + by).rem_euclid(count as isize) as usize);
 }
 
+/// A windowed exe has no console, so failures are written to a file the user can send.
+fn log_path() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(Into::into).unwrap_or_else(std::env::temp_dir);
+    std::path::PathBuf::from(base).join("Rustify").join("crash.log")
+}
+
+fn log_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        let text = format!("{info}\n{}\n", std::backtrace::Backtrace::force_capture());
+        eprintln!("{text}");
+        let path = log_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, text);
+    }));
+}
+
+fn saved_session() -> Option<(String, String)> {
+    // CI uses a fake session to exercise the signed-in startup path.
+    if std::env::var_os("RUSTIFY_FAKE_SESSION").is_some() {
+        return Some(("fake-client".into(), "fake-refresh".into()));
+    }
+    store::load()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    log_panics();
     let ui = App::new()?;
     let (tx, rx) = channel();
     let server = api::serve(tx);
@@ -525,7 +552,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--demo") {
         ui.invoke_demo();
-    } else if let (Some((id, refresh)), true) = (store::load(), server_ok) {
+    } else if let (Some((id, refresh)), true) = (saved_session(), server_ok) {
         ui.set_client_id(id.as_str().into());
         ctx.api.restore(id, refresh);
         start_audio(ui.as_weak(), ctx.clone());

@@ -26,5 +26,5 @@ slint-build = "1.19"
 [profile.release]
 lto = true
 codegen-units = 1
-strip = true
+strip = "debuginfo"
 panic = "abort"
