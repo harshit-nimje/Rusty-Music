@@ -4,6 +4,7 @@ mod api;
 mod art;
 mod audio;
 mod demo;
+mod lyrics;
 mod store;
 
 use api::{Api, List, Song};
@@ -211,6 +212,10 @@ fn start_audio(ui: Weak<App>, ctx: Ctx) {
 
 fn on_message(ui: &Weak<App>, ctx: &Ctx, msg: Value) {
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_string();
+    // The CI startup test reads this to confirm the hidden page is alive.
+    if std::env::var_os("RUSTIFY_FAKE_SESSION").is_some() {
+        eprintln!("audio message: {msg}");
+    }
     match msg["type"].as_str() {
         Some("token") => {
             let ctx = ctx.clone();
@@ -257,6 +262,30 @@ fn run(ctx: &Ctx, script: String) {
     if let Some(audio) = ctx.audio.lock().unwrap().as_ref() {
         audio.run(script);
     }
+}
+
+fn load_lyrics(ui: &App, ctx: &Ctx) {
+    let now = ui.get_now();
+    let lines = if ctx.demo.load(Ordering::SeqCst) {
+        lyrics::parse(demo::LYRICS)
+    } else {
+        lyrics::load(&now.artist, &now.title)
+    };
+    let rows: Vec<LyricLine> = lines
+        .iter()
+        .map(|l| LyricLine {
+            start: l.start as i32,
+            words: ModelRc::from(Rc::new(VecModel::from(
+                l.words
+                    .iter()
+                    .map(|w| LyricWord { text: w.text.as_str().into(), start: w.start as i32, end: w.end as i32 })
+                    .collect::<Vec<_>>(),
+            ))),
+        })
+        .collect();
+    ui.set_lyrics_hint(format!("Put a file named \"{}\" in the lyrics folder.", lyrics::file_name(&now.artist, &now.title)).into());
+    ui.set_lyric_line(-1);
+    ui.set_lyrics(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
 fn play_index(ui: &App, ctx: &Ctx, index: usize) {
@@ -327,6 +356,9 @@ fn saved_session() -> Option<(String, String)> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     log_panics();
+    if std::env::args().any(|a| a == "--audio") {
+        return audio::child();
+    }
     let ui = App::new()?;
     let (tx, rx) = channel();
     let server = api::serve(tx);
@@ -533,6 +565,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = open::that(format!("https://open.spotify.com/track/{id}"));
         }
     });
+
+    on!(on_show_lyrics, |ui, ctx| {
+        load_lyrics(&ui, &ctx);
+        ui.set_lyrics_open(true);
+    });
+    on!(on_open_lyrics_folder, |_ui, _ctx| {
+        let dir = lyrics::folder();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = open::that(dir);
+    });
+
+    // Word highlighting needs a faster clock, but only while the lyrics are open.
+    let karaoke = Timer::default();
+    {
+        let (weak, ctx) = (ui.as_weak(), ctx.clone());
+        let mut song = slint::SharedString::default();
+        karaoke.start(TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_lyrics_open() {
+                song = Default::default();
+                return;
+            }
+            let uri = ui.get_now().uri;
+            if uri != song {
+                song = uri;
+                load_lyrics(&ui, &ctx);
+            }
+            let at = position(&ctx.play.lock().unwrap()) as i32;
+            ui.set_position_ms(at);
+            let lines = ui.get_lyrics();
+            let current = (0..lines.row_count())
+                .take_while(|i| lines.row_data(*i).is_some_and(|l| l.start <= at))
+                .last()
+                .map_or(-1, |i| i as i32);
+            ui.set_lyric_line(current);
+        });
+    }
 
     // Keeps the progress bar moving between player updates.
     let ticker = Timer::default();

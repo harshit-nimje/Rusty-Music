@@ -38,3 +38,13 @@ pub fn lists() -> Vec<List> {
         })
         .collect()
 }
+
+/// Placeholder lines written for the demo, with word timing on the first two.
+pub const LYRICS: &str = "[00:01.00]<00:01.00>This <00:01.50>is <00:01.90>a <00:02.20>demo <00:03.00>line
+[00:04.00]<00:04.00>Every <00:04.80>word <00:05.40>lights <00:06.10>in <00:06.40>turn
+[00:08.00]Your own lyric files go here
+[00:12.00]Line timing works as well
+[00:16.00]Words share the time by length
+[00:20.00]The page scrolls as you listen
+[00:25.00]Press escape to close it
+";

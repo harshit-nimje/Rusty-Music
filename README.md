@@ -19,6 +19,11 @@ Unzip and run `Rustify.exe`. There is no installer.
 
 `Rustify.exe --demo` opens the interface with made-up data.
 
+### Lyrics
+
+Spotify's public API has no lyrics, so the lyrics page reads your own `.lrc` files (line or word
+timing). Press **Lyrics**, then **Open lyrics folder**, and name the file as the page shows.
+
 Keys: `Space` play/pause, `Ctrl+K` search, `Esc` close now playing.
 
 ## Know before you use it

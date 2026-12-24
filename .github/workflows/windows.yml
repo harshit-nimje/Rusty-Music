@@ -37,8 +37,13 @@ jobs:
           Start-Sleep 20
           $died = $p.HasExited
           if (-not $died) { Stop-Process -Id $p.Id }
-          Get-Content err.txt
+          $log = Get-Content err.txt -Raw
+          Write-Host $log
           if ($died) { throw ("App crashed, exit code 0x{0:X8}" -f $p.ExitCode) }
+          if ($log -notmatch '"type":"token"') {
+            Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List Message
+            throw "The hidden player page never asked for a token"
+          }
       - run: copy target\release\rustify.exe Rustify.exe
       - uses: actions/upload-artifact@v4
         with:

@@ -7,6 +7,9 @@ import "../assets/fonts/Manrope_700Bold.ttf";
 export struct Track { title: string, artist: string, album: string, time: string, uri: string, art-url: string, art: image }
 export struct Playlist { name: string, info: string, id: string, art-url: string, art: image }
 
+export struct LyricWord { text: string, start: int, end: int }
+export struct LyricLine { start: int, words: [LyricWord] }
+
 global T {
     out property <color> bg: #0f0d0c;
     out property <color> panel: #181513;
@@ -121,6 +124,21 @@ component Bars inherits Rectangle {
     }
 }
 
+// One word: dim, then filled left to right with the accent as it is sung.
+component SungWord inherits Rectangle {
+    in property <LyricWord> word;
+    in property <int> now;
+    in property <bool> active;
+    property <float> done: clamp((now - word.start) / max(1, word.end - word.start), 0, 1);
+    width: base.preferred-width; height: base.preferred-height;
+    base := Display { text: word.text; font-size: 40px; color: T.ink; opacity: root.active ? 0.35 : 0.18; overflow: clip;
+        animate opacity { duration: 250ms; } }
+    Rectangle {
+        x: 0px; clip: true; width: root.active ? parent.width * root.done : 0px;
+        Display { x: 0px; width: base.preferred-width; text: word.text; font-size: 40px; color: T.hot; overflow: clip; }
+    }
+}
+
 component TrackRow inherits Rectangle {
     in property <Track> track;
     in property <int> number;
@@ -213,6 +231,11 @@ export component App inherits Window {
     in-out property <string> elapsed: "0:00";
     in-out property <float> volume: 0.7;
     in-out property <bool> expanded;
+    in-out property <bool> lyrics-open;
+    in-out property <[LyricLine]> lyrics;
+    in-out property <int> lyric-line: -1;
+    in-out property <int> position-ms;
+    in-out property <string> lyrics-hint;
 
     callback login(string);
     callback demo;
@@ -229,6 +252,8 @@ export component App inherits Window {
     callback seek(float);
     callback set-volume(float);
     callback open-link;
+    callback show-lyrics;
+    callback open-lyrics-folder;
 
     property <string> ic-play: "M8 5 L19 12 L8 19 Z";
     property <string> ic-pause: "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z";
@@ -244,7 +269,10 @@ export component App inherits Window {
             if (e.modifiers.control && e.text == "k") {
                 root.expanded = false; root.open-page("search"); return accept;
             }
-            if (e.text == Key.Escape) { root.expanded = false; return accept; }
+            if (e.text == Key.Escape) {
+                if (root.lyrics-open) { root.lyrics-open = false; } else { root.expanded = false; }
+                return accept;
+            }
             reject
         }
 
@@ -400,7 +428,11 @@ export component App inherits Window {
                         }
                     }
                     VerticalLayout {
-                        alignment: center; width: 130px; spacing: 4px;
+                        alignment: center;
+                        Pill { text: "Lyrics"; clicked => { root.show-lyrics(); keys.focus(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center; width: 110px; spacing: 4px;
                         Label { text: "Volume"; color: T.dim; font-size: 11px; }
                         Seek { value: root.volume; picked(v) => { root.set-volume(v); } }
                     }
@@ -442,4 +474,32 @@ export component App inherits Window {
             RoundButton { x: parent.width - 64px; y: 20px; icon: root.ic-down; clicked => { root.expanded = false; } }
         }
     }
+
+        if root.signed-in && root.lyrics-open: Rectangle {
+            width: parent.width; height: parent.height; background: T.bg;
+            TouchArea { }
+            // Fixed row height keeps the scroll position simple and exact.
+            property <length> row-h: 128px;
+            clip: true;
+            for line[i] in root.lyrics: Rectangle {
+                x: 72px; width: parent.width - 144px; height: parent.row-h;
+                y: parent.height * 0.35 + (i - max(0, root.lyric-line)) * parent.row-h;
+                animate y { duration: 520ms; easing: cubic-bezier(0.25, 0.9, 0.2, 1); }
+                visible: abs(i - root.lyric-line) < 7;
+                if abs(i - root.lyric-line) < 7: HorizontalLayout {
+                    alignment: start; spacing: 12px;
+                    for word in line.words: SungWord {
+                        word: word; active: i == root.lyric-line; now: root.position-ms;
+                    }
+                }
+            }
+            if root.lyrics.length == 0: VerticalLayout {
+                alignment: center; padding: 72px; spacing: 18px;
+                Display { text: "No lyrics for this song"; font-size: 40px; }
+                Label { text: root.lyrics-hint; color: T.dim; }
+                HorizontalLayout { alignment: start; Pill { text: "Open lyrics folder"; clicked => { root.open-lyrics-folder(); } } }
+            }
+            Label { x: 72px; y: 28px; height: 24px; text: root.now.title + "  ·  " + root.now.artist; color: T.dim; }
+            RoundButton { x: parent.width - 64px; y: 20px; icon: root.ic-down; clicked => { root.lyrics-open = false; } }
+        }
 }
