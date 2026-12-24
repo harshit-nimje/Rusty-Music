@@ -43,3 +43,13 @@ pub fn load() -> Option<(String, String)> {
 pub fn save(_: &str, _: &str) {}
 #[cfg(not(windows))]
 pub fn forget() {}
+
+/// Player choices kept between runs: volume, shuffle, repeat, aura.
+pub fn load_prefs() -> serde_json::Value {
+    std::fs::read(data_dir().join("prefs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_prefs(prefs: serde_json::Value) {
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(data_dir().join("prefs.json"), prefs.to_string());
+}

@@ -31,6 +31,8 @@ pub fn lists() -> Vec<List> {
     ["Night Market", "Harbour", "Rooftops"]
         .iter()
         .map(|name| List {
+            owner: "me".into(),
+            collaborative: false,
             name: name.to_string(),
             info: "Demo playlist".into(),
             id: format!("demo:{name}"),

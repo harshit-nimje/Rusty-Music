@@ -24,6 +24,16 @@ Unzip and run `RustyMusic.exe`. There is no installer.
 Fetched live from [LRCLIB](https://lrclib.net) and cached. Your own `Artist - Title.lrc` file in
 `%LOCALAPPDATA%\Rusty Music\lyrics` takes priority.
 
+The background aura takes its colour from the cover and pulses with your PC's sound output (all apps, processed
+locally, never saved). Turn it off on the About page.
+
+Drag a song onto the queue button to add it; drag rows to reorder the queue or your own playlists.
+Playlist editing needs new permissions, so log out and connect once after updating.
+
+Stats shows Spotify's own top songs and artists for the last 4 weeks, 6 months or year.
+**In Rusty Music** counts what you play in this app: minutes listened, plays and your top songs
+and artists, kept in `%LOCALAPPDATA%\Rusty Music\stats.json`.
+
 Keys: `Space` play/pause, `Ctrl+K` search, `Esc` close now playing.
 
 ## Know before you use it

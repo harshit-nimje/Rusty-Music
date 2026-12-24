@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 pub const REDIRECT: &str = "http://127.0.0.1:8888/callback";
 const SCOPES: &str = "streaming user-read-email user-read-private user-read-playback-state \
 user-modify-playback-state user-library-read user-read-recently-played user-top-read \
-playlist-read-private playlist-read-collaborative";
+playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public";
 const PLAYER_PAGE: &str = include_str!("player.html");
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -26,6 +26,8 @@ pub struct Song {
 
 #[derive(Clone, Default)]
 pub struct List {
+    pub owner: String,
+    pub collaborative: bool,
     pub name: String,
     pub info: String,
     pub id: String,
@@ -195,22 +197,40 @@ impl Api {
         res.body_mut().read_json().map_err(|e| e.to_string())
     }
 
-    pub fn add_to_queue(&self, device: &str, uri: &str) -> Result<(), String> {
+    /// Playlist edits: `method` is POST, PUT or DELETE.
+    pub fn send(&self, method: &str, path: &str, body: Value) -> Result<(), String> {
         let auth = format!("Bearer {}", self.token()?);
-        let res = agent()
-            .post(format!("https://api.spotify.com/v1/me/player/queue?uri={uri}&device_id={device}"))
-            .header("Authorization", &auth)
-            .send_empty()
-            .map_err(|e| e.to_string())?;
+        let url = format!("https://api.spotify.com/v1{path}");
+        let request = match method {
+            "PUT" => agent().put(url),
+            // Spotify wants a body on DELETE, which ureq only sends when told to.
+            "DELETE" => agent().delete(url).force_send_body(),
+            _ => agent().post(url),
+        };
+        let res = request.header("Authorization", &auth).send_json(body).map_err(|e| e.to_string())?;
         check(res.status().as_u16())
     }
 
-    pub fn play(&self, device: &str, uris: &[String], at: usize) -> Result<(), String> {
+    /// Shuffle and repeat live on Spotify's side; `repeat` is "off", "context" or "track".
+    pub fn set_mode(&self, device: &str, shuffle: bool, repeat: &str) -> Result<(), String> {
+        let auth = format!("Bearer {}", self.token()?);
+        for query in [format!("shuffle?state={shuffle}"), format!("repeat?state={repeat}")] {
+            let res = agent()
+                .put(format!("https://api.spotify.com/v1/me/player/{query}&device_id={device}"))
+                .header("Authorization", &auth)
+                .send_empty()
+                .map_err(|e| e.to_string())?;
+            check(res.status().as_u16())?;
+        }
+        Ok(())
+    }
+
+    pub fn play(&self, device: &str, uris: &[String], at: usize, position_ms: u64) -> Result<(), String> {
         let auth = format!("Bearer {}", self.token()?);
         let res = agent()
             .put(format!("https://api.spotify.com/v1/me/player/play?device_id={device}"))
             .header("Authorization", &auth)
-            .send_json(json!({ "uris": uris, "offset": { "position": at } }))
+            .send_json(json!({ "uris": uris, "offset": { "position": at }, "position_ms": position_ms }))
             .map_err(|e| e.to_string())?;
         check(res.status().as_u16())
     }
@@ -220,7 +240,7 @@ fn check(status: u16) -> Result<(), String> {
     match status {
         200..=299 => Ok(()),
         401 => Err("Session expired. Log out and connect again.".into()),
-        403 => Err("Spotify does not allow this for your app (403).".into()),
+        403 => Err("Spotify refused (403). Log out and connect again to grant new permissions.".into()),
         429 => Err("Spotify rate limit reached. Try again shortly.".into()),
         s => Err(format!("Spotify returned HTTP {s}.")),
     }
@@ -284,6 +304,8 @@ pub fn lists(items: &Value) -> Vec<List> {
         .iter()
         .filter_map(|p| {
             Some(List {
+                owner: p["owner"]["id"].as_str().unwrap_or_default().into(),
+                collaborative: p["collaborative"].as_bool().unwrap_or(false),
                 id: p["id"].as_str()?.into(),
                 name: p["name"].as_str().unwrap_or_default().into(),
                 info: format!("by {}", p["owner"]["display_name"].as_str().unwrap_or("Spotify")),

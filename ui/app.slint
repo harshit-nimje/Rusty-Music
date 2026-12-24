@@ -10,18 +10,18 @@ export struct Playlist { name: string, info: string, id: string, art-url: string
 export struct LyricWord { text: string, start: int, end: int }
 export struct LyricRow { words: [LyricWord] }
 export struct LyricLine { start: int, top: int, height: int, rows: [LyricRow] }
-export struct Stat { name: string, count: int, share: float }
+export struct Stat { name: string, sub: string, art-url: string, art: image, count: int, share: float }
 
 export struct Card { title: string, sub: string, uri: string, ms: int, artist: string, art-url: string, art: image }
 export struct Shelf { title: string, cards: [Card] }
 
-global T {
+export global T {
     out property <color> bg: #0f0d0c;
     out property <color> panel: #181513;
     out property <color> line: #2a2522;
     out property <color> ink: #f5efe6;
     out property <color> dim: #93897f;
-    out property <color> hot: #ff5c35;
+    in-out property <color> hot: #ff5c35;
     out property <string> display: "Bricolage Grotesque";
     out property <string> body: "Manrope";
 }
@@ -40,8 +40,57 @@ export global Menu {
     in-out property <Track> track;
     in-out property <length> x;
     in-out property <length> y;
-    public function show(t: Track, at-x: length, at-y: length) {
-        self.track = t; self.x = at-x; self.y = at-y; self.open = true;
+    in-out property <int> row;
+    // 0 the actions, 1 the playlist picker
+    in-out property <int> level;
+    public function show(t: Track, at-x: length, at-y: length, at-row: int) {
+        self.track = t; self.x = at-x; self.y = at-y; self.row = at-row; self.level = 0; self.open = true;
+    }
+}
+
+// A song row being dragged.
+export global Drag {
+    in-out property <bool> active;
+    in-out property <Track> track;
+    in-out property <int> from;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> dy;
+}
+
+// One line that stays still if it fits; otherwise it rests 3 s, then scrolls round to the start.
+component Marquee inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 14px;
+    in property <color> tint: T.ink;
+    in property <string> family: T.body;
+    in property <int> weight: 500;
+    in property <bool> centered;
+    property <bool> over: probe.preferred-width > self.width + 1px;
+    property <length> span: probe.preferred-width + 48px;
+    property <length> offset;
+    property <int> wait: 3000;
+    height: font-size * 1.5; clip: true; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+    changed text => { self.offset = 0px; self.wait = 3000; }
+    Timer {
+        interval: 33ms; running: root.over;
+        triggered => {
+            if (root.wait > 0) { root.wait -= 33; }
+            else {
+                root.offset += 1.2px;
+                if (root.offset >= root.span) { root.offset = 0px; root.wait = 3000; }
+            }
+        }
+    }
+    probe := Text { visible: false; text: root.text; font-size: root.font-size; font-family: root.family; font-weight: root.weight; }
+    Text {
+        x: root.over ? -root.offset : root.centered ? (root.width - self.width) / 2 : 0px;
+        width: probe.preferred-width; height: parent.height; vertical-alignment: center;
+        text: root.text; color: root.tint; font-size: root.font-size; font-family: root.family; font-weight: root.weight;
+    }
+    if root.over: Text {
+        x: root.span - root.offset; width: probe.preferred-width; height: parent.height; vertical-alignment: center;
+        text: root.text; color: root.tint; font-size: root.font-size; font-family: root.family; font-weight: root.weight;
     }
 }
 
@@ -147,18 +196,35 @@ component Bars inherits Rectangle {
     }
 }
 
-// One word: dim, then filled left to right with the accent as it is sung.
-component SungWord inherits Rectangle {
+// One word: dim until it is sung, then the whole word lights in the accent.
+component SungWord inherits Display {
     in property <LyricWord> word;
     in property <int> now;
     in property <bool> active;
-    property <float> done: clamp((now - word.start) / max(1, word.end - word.start), 0, 1);
-    width: base.preferred-width; height: base.preferred-height;
-    base := Display { text: word.text; font-size: 32px; color: T.ink; opacity: root.active ? 0.35 : 0.18; overflow: clip;
-        animate opacity { duration: 250ms; } }
-    Rectangle {
-        x: 0px; clip: true; width: root.active ? parent.width * root.done : 0px;
-        Display { x: 0px; width: base.preferred-width; text: word.text; font-size: 32px; color: T.hot; overflow: clip; }
+    property <bool> sung: active && now >= word.start;
+    text: word.text; font-size: 32px; overflow: clip;
+    color: sung ? T.hot : T.ink;
+    opacity: sung ? 1 : active ? 0.35 : 0.18;
+    animate color, opacity { duration: 140ms; easing: ease-out; }
+}
+
+// Soft blobs of the accent colour that drift and swell on the beat, under film grain.
+component Aura inherits Rectangle {
+    in property <float> phase;
+    in property <float> beat;
+    in property <image> grain;
+    clip: true;
+    for blob[i] in [{ x: 0.15, y: 0.85, s: 0.9 }, { x: 0.85, y: 0.2, s: 0.75 }, { x: 0.6, y: 0.9, s: 0.6 }]: Rectangle {
+        width: root.width * blob.s * (1 + root.beat * 0.18); height: self.width;
+        x: root.width * (blob.x + 0.12 * sin((root.phase + i * 2.1) * 1rad)) - self.width / 2;
+        y: root.height * (blob.y + 0.14 * cos((root.phase * 0.8 + i * 1.7) * 1rad)) - self.height / 2;
+        opacity: 0.55 + root.beat * 0.45;
+        // The colour is gone by 68% so the square edge never shows.
+        background: @radial-gradient(circle, T.hot.with-alpha(0.34) 0%, T.hot.with-alpha(0.12) 34%, T.hot.with-alpha(0) 68%, T.hot.with-alpha(0) 100%);
+    }
+    Image {
+        width: 100%; height: 100%; source: root.grain;
+        horizontal-tiling: repeat; vertical-tiling: repeat;
     }
 }
 
@@ -169,7 +235,10 @@ component TrackRow inherits Rectangle {
     in property <bool> moving;
     callback play;
     callback need-art;
+    callback dropped;
+    property <bool> dragged;
     height: 64px;
+    opacity: Drag.active && Drag.from == root.number - 1 ? 0.4 : 1;
     init => { root.need-art(); }
     Rectangle {
         border-radius: 12px; background: T.panel;
@@ -203,8 +272,8 @@ component TrackRow inherits Rectangle {
         }
         VerticalLayout {
             alignment: center; spacing: 2px; horizontal-stretch: 3; min-width: 0px; preferred-width: 0px;
-            Label { text: root.track.title; font-size: 15px; font-weight: 700; color: root.current ? T.hot : T.ink; }
-            Label { text: root.track.artist; color: T.dim; font-size: 13px; }
+            Marquee { text: root.track.title; font-size: 15px; weight: 700; tint: root.current ? T.hot : T.ink; }
+            Marquee { text: root.track.artist; tint: T.dim; font-size: 13px; }
         }
         Label { text: root.track.album; color: T.dim; horizontal-stretch: 2; min-width: 0px; preferred-width: 0px; }
         Rectangle { width: 36px; }
@@ -212,16 +281,34 @@ component TrackRow inherits Rectangle {
     }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.play(); }
+        clicked => { if (!root.dragged) { root.play(); } }
         pointer-event(e) => {
-            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
-                Menu.show(root.track, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            if (e.kind == PointerEventKind.down) {
+                root.dragged = false;
+                if (e.button == PointerEventButton.right) {
+                    Menu.show(root.track, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, root.number - 1);
+                }
+            }
+            if ((e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && Drag.active) {
+                if (e.kind == PointerEventKind.up) { root.dropped(); }
+                Drag.active = false;
+            }
+        }
+        moved => {
+            if (self.pressed && (abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px)) {
+                root.dragged = true;
+                Drag.track = root.track; Drag.from = root.number - 1; Drag.active = true;
+            }
+            if (Drag.active) {
+                Drag.x = self.absolute-position.x + self.mouse-x;
+                Drag.y = self.absolute-position.y + self.mouse-y;
+                Drag.dy = self.mouse-y - self.pressed-y;
             }
         }
     }
     more := TouchArea {
         x: parent.width - 106px; width: 36px; height: 36px; y: 14px; mouse-cursor: pointer;
-        clicked => { Menu.show(root.track, self.absolute-position.x, self.absolute-position.y + 36px); }
+        clicked => { Menu.show(root.track, self.absolute-position.x, self.absolute-position.y + 36px, root.number - 1); }
     }
     Icon {
         x: parent.width - 97px; y: 23px; source: @image-url("../assets/icons/more.svg");
@@ -245,9 +332,8 @@ component CardView inherits Rectangle {
             x: 0px; y: 0px; width: 176px; height: 176px; border-radius: 8px; background: T.panel; clip: true;
             Image { source: root.card.art; width: parent.width; height: parent.height; }
         }
-        Label { x: 0px; y: 184px; width: parent.width; height: 22px; text: root.card.title; font-weight: 700;
-            color: ta.has-hover ? T.hot : T.ink; animate color { duration: 160ms; } }
-        Label { x: 0px; y: 206px; width: parent.width; height: 18px; text: root.card.sub; color: T.dim; font-size: 12px; }
+        Marquee { x: 0px; y: 184px; width: parent.width; height: 22px; text: root.card.title; weight: 700; tint: ta.has-hover ? T.hot : T.ink; }
+        Marquee { x: 0px; y: 206px; width: parent.width; height: 18px; text: root.card.sub; tint: T.dim; font-size: 12px; }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -256,7 +342,7 @@ component CardView inherits Rectangle {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.card.uri != "") {
                 Menu.show({ title: root.card.title, artist: root.card.artist, uri: root.card.uri, ms: root.card.ms,
                         art-url: root.card.art-url, art: root.card.art },
-                    self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, -1);
             }
         }
     }
@@ -301,25 +387,39 @@ component Carousel inherits Rectangle {
     }
 }
 
-component Tile inherits Rectangle {
+component MenuItem inherits Rectangle {
     in property <image> icon;
     in property <string> text;
     callback clicked;
-    height: 64px; border-radius: 16px; horizontal-stretch: 1;
-    background: ta.has-hover ? T.line : T.panel;
-    animate background { duration: 180ms; }
-    Icon {
-        source: root.icon; colorize: T.hot; width: 24px; height: 24px; y: 20px;
-        x: ta.has-hover ? 24px : 18px; animate x { duration: 240ms; easing: cubic-bezier(0.3, 1.6, 0.5, 1); }
-    }
-    Label { x: 56px; width: parent.width - 64px; text: root.text; font-weight: 700; }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    height: 36px; border-radius: 9px; background: m.has-hover ? T.line : transparent;
+    Icon { x: m.has-hover ? 13px : 10px; y: 9px; source: root.icon; colorize: m.has-hover ? T.hot : T.ink; animate x { duration: 140ms; } }
+    Label { x: 40px; height: parent.height; width: parent.width - 48px; text: root.text; }
+    m := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component Ranking inherits VerticalLayout {
     in property <string> title;
     in property <[Stat]> items;
-    alignment: start; spacing: 10px; horizontal-stretch: 1;
+    alignment: start; spacing: 8px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+    Display { text: root.title; font-size: 24px; }
+    for item[i] in root.items: HorizontalLayout {
+        height: 44px; spacing: 12px;
+        Text { width: 24px; text: i + 1; color: T.hot; font-family: T.display; font-size: 18px; vertical-alignment: center; }
+        Rectangle { width: 44px; height: 44px; border-radius: 8px; clip: true; background: T.line;
+            Image { source: item.art; width: parent.width; height: parent.height; } }
+        VerticalLayout {
+            alignment: center; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+            Marquee { text: item.name; weight: 700; }
+            if item.sub != "": Marquee { text: item.sub; tint: T.dim; font-size: 12px; }
+        }
+    }
+}
+
+// Local listening counts: the same list, with a count and a bar instead of cover art.
+component BarRanking inherits VerticalLayout {
+    in property <string> title;
+    in property <[Stat]> items;
+    alignment: start; spacing: 10px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
     Display { text: root.title; font-size: 24px; }
     if root.items.length == 0: Label { text: "Listen for 30 seconds to start this list."; color: T.dim; }
     for item in root.items: Rectangle {
@@ -332,6 +432,36 @@ component Ranking inherits VerticalLayout {
             x: 0px; y: 30px; height: 6px; border-radius: 3px; background: T.hot;
             width: parent.width * item.share * parent.grown;
             animate width { duration: 600ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        }
+    }
+}
+
+// Seek bar drawn as little bars that sway, and jump near the playhead on the beat.
+component Wave inherits Rectangle {
+    in property <float> value;
+    in property <float> phase;
+    in property <float> beat;
+    in property <int> seed;
+    callback picked(float);
+    height: 34px; min-width: 60px;
+    property <int> count: max(1, floor(self.width / 5px));
+    property <float> shown: ta.pressed ? clamp(ta.mouse-x / self.width, 0, 1) : value;
+    for i in root.count: Rectangle {
+        property <float> at: i / root.count;
+        property <float> near: max(0, 1 - abs(at - root.shown) * 9);
+        property <float> shape: 0.25 + 0.45 * mod(i * 37 + root.seed * 13 + i * i * 7, 17) / 17;
+        property <float> level: clamp(shape + 0.08 * sin((root.phase * 30 + i * 0.6) * 1rad) + near * (root.beat * 0.6 + (ta.has-hover ? 0.15 : 0)), 0.12, 1);
+        x: i * 5px; width: 3px; border-radius: 1.5px;
+        height: root.height * level; y: (root.height - self.height) / 2;
+        background: at <= root.shown ? T.hot : T.ink.with-alpha(0.22);
+        animate height { duration: 90ms; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                root.picked(clamp(self.mouse-x / self.width, 0, 1));
+            }
         }
     }
 }
@@ -386,11 +516,35 @@ export component App inherits Window {
     in-out property <int> lyric-line: -1;
     in-out property <int> position-ms;
     in-out property <string> lyrics-hint;
+    in-out property <bool> shuffle;
+    in-out property <int> repeat;
+    in-out property <bool> aura: true;
+    in-out property <image> grain;
+    in-out property <float> aura-phase;
+    in-out property <float> aura-beat;
+    callback mode-changed;
     in-out property <string> lyrics-plain;
     in-out property <int> lyric-top;
+    in-out property <string> stat-liked;
+    in-out property <string> stat-lists;
+    in-out property <int> stat-range: 0;
+    // 0: Spotify's top lists, 1: what this app itself has played.
+    in-out property <int> stat-source: 0;
     in-out property <string> stat-minutes;
     in-out property <string> stat-plays;
     in-out property <string> stat-artists;
+    in-out property <bool> can-reorder;
+    in-out property <bool> renaming;
+    in-out property <[Playlist]> my-lists;
+    callback stats-range;
+    callback stats-source;
+    callback shuffle-changed;
+    callback move-row(int, int);
+    callback remove-row(int);
+    callback load-my-lists;
+    callback add-to-list(string, Track);
+    callback new-list(string, Track);
+    callback rename-list(string);
     in-out property <[Stat]> top-songs;
     in-out property <[Stat]> top-artists;
     property <string> notice;
@@ -413,7 +567,7 @@ export component App inherits Window {
     callback seek(float);
     callback set-volume(float);
     callback play-track(Track);
-    callback queue-track(Track);
+    callback queue-track(Track, bool);
     callback open-track(Track);
     callback open-card(int, int);
     callback need-card-art(int, int);
@@ -425,6 +579,7 @@ export component App inherits Window {
     property <image> ic-down: @image-url("../assets/icons/down.svg");
 
     forward-focus: keys;
+    if root.aura && root.signed-in: Aura { width: 100%; height: 100%; phase: root.aura-phase; beat: root.aura-beat; grain: root.grain; }
     keys := FocusScope {
         key-pressed(e) => {
             if (!root.signed-in) { return reject; }
@@ -478,8 +633,6 @@ export component App inherits Window {
                     active: root.page == "playlists" || root.page == "playlist"; clicked => { root.open-page("playlists"); keys.focus(); } } }
                 VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/search.svg"); text: "Search";
                     active: root.page == "search"; clicked => { root.open-page("search"); keys.focus(); } } }
-                VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/queue.svg"); text: "Queue";
-                    active: root.page == "queue"; clicked => { root.open-page("queue"); keys.focus(); } } }
                 VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/stats.svg"); text: "Stats";
                     active: root.page == "stats"; clicked => { root.open-page("stats"); keys.focus(); } } }
                 VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/about.svg"); text: "About";
@@ -504,7 +657,22 @@ export component App inherits Window {
 
                     HorizontalLayout {
                         height: root.page == "home" ? 56px : 92px; spacing: 20px;
-                        Display { text: root.headline; font-size: root.page == "home" ? 40px : 72px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                        if !root.renaming: HorizontalLayout {
+                            spacing: 12px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; alignment: start;
+                            Display { text: root.headline; font-size: root.page == "home" ? 40px : 56px; max-width: root.width - 320px; }
+                            if root.page == "playlist" && root.can-reorder: VerticalLayout {
+                                alignment: center;
+                                RoundButton { icon: @image-url("../assets/icons/edit.svg"); clicked => { root.renaming = true; } }
+                            }
+                        }
+                        if root.renaming: VerticalLayout {
+                            alignment: center; horizontal-stretch: 1;
+                            Field {
+                                text: root.headline; text-size: 32px;
+                                init => { self.grab(); }
+                                accepted => { root.rename-list(self.text); keys.focus(); }
+                            }
+                        }
                         VerticalLayout {
                             alignment: end; padding-bottom: root.page == "home" ? 8px : 20px;
                             Label { text: root.busy ? "Loading…" : root.status; color: T.dim; horizontal-alignment: right; }
@@ -521,39 +689,67 @@ export component App inherits Window {
                             current: track.uri == root.now.uri; moving: root.playing;
                             need-art => { root.need-art(i); }
                             play => { root.play-index(i); keys.focus(); }
+                            dropped => {
+                                if (abs(Drag.x - queue-button.absolute-position.x - 20px) < 48px && abs(Drag.y - queue-button.absolute-position.y - 20px) < 48px) {
+                                    root.queue-track(Drag.track, false);
+                                } else if (root.can-reorder && Drag.y < root.height - 108px) {
+                                    root.move-row(i, i + round(Drag.dy / 64px));
+                                }
+                            }
                         }
                     }
                     if root.page == "queue" && root.tracks.length == 0 && !root.busy: VerticalLayout {
                         alignment: start;
-                        Label { text: "Nothing queued. Right-click any song and choose Add to queue."; color: T.dim; }
+                        Label { text: "Nothing up next. Drag a song onto the queue button, or right-click it."; color: T.dim; }
                     }
-                    if root.page == "stats": VerticalLayout {
-                        alignment: start; spacing: 28px;
-                        HorizontalLayout {
-                            spacing: 48px; alignment: start;
-                            for n in [{ v: root.stat-minutes, l: "minutes listened" }, { v: root.stat-plays, l: "plays" }, { v: root.stat-artists, l: "artists" }]: VerticalLayout {
-                                Display { text: n.v; font-size: 56px; color: T.hot; }
-                                Label { text: n.l; color: T.dim; }
+                    if root.page == "stats": HorizontalLayout {
+                        height: 40px; alignment: start; spacing: 8px;
+                        Pill { text: "Spotify"; primary: root.stat-source == 0;
+                            clicked => { root.stat-source = 0; root.stats-source(); keys.focus(); } }
+                        Pill { text: "In Rusty Music"; primary: root.stat-source == 1;
+                            clicked => { root.stat-source = 1; root.stats-source(); keys.focus(); } }
+                        if root.stat-source == 0: HorizontalLayout {
+                            spacing: 8px; padding-left: 8px;
+                            for name[i] in ["4 weeks", "6 months", "About a year"]: Pill {
+                                text: name; primary: root.stat-range == i;
+                                clicked => { root.stat-range = i; root.stats-range(); keys.focus(); }
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 48px;
-                            Ranking { title: "Top songs"; items: root.top-songs; }
-                            Ranking { title: "Top artists"; items: root.top-artists; }
+                        VerticalLayout { alignment: center; Label {
+                            visible: root.stat-source == 0;
+                            text: "   " + root.stat-liked + " liked songs  ·  " + root.stat-lists + " playlists"; color: T.dim; } }
+                    }
+                    if root.page == "stats": Flickable {
+                        content-height: stats-column.preferred-height;
+                        stats-column := VerticalLayout {
+                            width: parent.width; spacing: 28px; padding-bottom: 24px;
+                            if root.stat-source == 0: HorizontalLayout {
+                                spacing: 48px;
+                                Ranking { title: "Top songs"; items: root.top-songs; }
+                                Ranking { title: "Top artists"; items: root.top-artists; }
+                            }
+                            if root.stat-source == 1: VerticalLayout {
+                                alignment: start; spacing: 28px;
+                                HorizontalLayout {
+                                    spacing: 48px; alignment: start;
+                                    for n in [{ v: root.stat-minutes, l: "minutes listened" }, { v: root.stat-plays, l: "plays" }, { v: root.stat-artists, l: "artists" }]: VerticalLayout {
+                                        Display { text: n.v; font-size: 56px; color: T.hot; }
+                                        Label { text: n.l; color: T.dim; }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 48px;
+                                    BarRanking { title: "Top songs"; items: root.top-songs; }
+                                    BarRanking { title: "Top artists"; items: root.top-artists; }
+                                }
+                                Label { text: "Counted from what you play in Rusty Music."; color: T.dim; font-size: 12px; }
+                            }
                         }
-                        Label { text: "Counted from what you play in Rusty Music."; color: T.dim; font-size: 12px; }
                     }
                     if root.page == "home": Flickable {
                         content-height: shelves-column.preferred-height;
                         shelves-column := VerticalLayout {
                             width: parent.width; alignment: start; spacing: 20px; padding-bottom: 24px;
-                            HorizontalLayout {
-                                spacing: 12px;
-                                Tile { icon: @image-url("../assets/icons/heart.svg"); text: "Liked songs"; clicked => { root.open-page("liked"); keys.focus(); } }
-                                Tile { icon: @image-url("../assets/icons/clock.svg"); text: "Recent"; clicked => { root.open-page("recent"); keys.focus(); } }
-                                Tile { icon: @image-url("../assets/icons/queue.svg"); text: "Queue"; clicked => { root.open-page("queue"); keys.focus(); } }
-                                Tile { icon: @image-url("../assets/icons/stats.svg"); text: "Stats"; clicked => { root.open-page("stats"); keys.focus(); } }
-                            }
                             for shelf[s] in root.shelves: Carousel {
                                 shelf: shelf;
                                 open(i) => { root.open-card(s, i); keys.focus(); }
@@ -591,6 +787,7 @@ export component App inherits Window {
                         Label { text: "Lyrics by LRCLIB."; color: T.dim; }
                         Label { text: "Space: play or pause     Ctrl+K: search     Esc: close now playing"; color: T.dim; }
                         HorizontalLayout { alignment: start; AboutSlint { width: 180px; } }
+                        HorizontalLayout { alignment: start; Pill { text: root.aura ? "Turn aura off" : "Turn aura on"; clicked => { root.aura = !root.aura; root.mode-changed(); } } }
                         HorizontalLayout { alignment: start; Pill { text: "Log out"; clicked => { root.logout(); } } }
                     }
                 }
@@ -598,7 +795,7 @@ export component App inherits Window {
 
             // Player bar
             Rectangle {
-                height: 108px; background: T.panel;
+                height: 108px; background: T.panel.with-alpha(0.82);
                 Rectangle { y: 0px; height: 1px; background: T.line; }
                 HorizontalLayout {
                     padding-left: 24px; padding-right: 32px; spacing: 24px;
@@ -611,31 +808,37 @@ export component App inherits Window {
                                 Image { source: root.now.art; width: parent.width; height: parent.height; }
                                 TouchArea {
                                     mouse-cursor: pointer; clicked => { root.expanded = true; keys.focus(); }
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.now.uri != "") {
+                                            Menu.show(root.now, self.absolute-position.x, self.absolute-position.y - 250px, -1);
+                                        }
+                                    }
                                 }
                             }
                         }
                         VerticalLayout {
-                            alignment: center; spacing: 3px; min-width: 0px;
-                            Display { text: root.now.title == "" ? "Nothing playing" : root.now.title; font-size: 18px; }
-                            Label { text: root.now.artist; color: T.dim; font-size: 13px; }
-                        }
-                        if root.now.uri != "": VerticalLayout {
-                            alignment: center;
-                            RoundButton { icon: @image-url("../assets/icons/external.svg"); size: 32px; clicked => { root.open-track(root.now); } }
+                            alignment: center; spacing: 3px; min-width: 0px; horizontal-stretch: 1;
+                            Marquee { text: root.now.title == "" ? "Nothing playing" : root.now.title; font-size: 18px; family: T.display; weight: 800; }
+                            Marquee { text: root.now.artist; tint: T.dim; font-size: 13px; }
                         }
                     }
                     VerticalLayout {
                         alignment: center; spacing: 6px; horizontal-stretch: 1;
                         HorizontalLayout {
-                            alignment: center; spacing: 14px;
+                            alignment: center; spacing: 8px;
+                            VerticalLayout { alignment: center; RoundButton { size: 32px; icon: @image-url("../assets/icons/shuffle.svg"); on: root.shuffle;
+                                clicked => { root.shuffle = !root.shuffle; root.shuffle-changed(); } } }
                             RoundButton { icon: root.ic-prev; clicked => { root.prev(); } }
                             RoundButton { icon: root.playing ? root.ic-pause : root.ic-play; solid: true; size: 46px; clicked => { root.toggle(); } }
                             RoundButton { icon: root.ic-next; clicked => { root.next(); } }
+                            VerticalLayout { alignment: center; RoundButton { size: 32px; on: root.repeat > 0;
+                                icon: root.repeat == 2 ? @image-url("../assets/icons/repeat-one.svg") : @image-url("../assets/icons/repeat.svg");
+                                clicked => { root.repeat = mod(root.repeat + 1, 3); root.mode-changed(); } } }
                         }
                         HorizontalLayout {
                             spacing: 10px;
                             Label { text: root.elapsed; color: T.dim; font-size: 11px; width: 36px; horizontal-alignment: right; }
-                            Seek { horizontal-stretch: 1; value: root.progress; picked(v) => { root.seek(v); } }
+                            Wave { horizontal-stretch: 1; value: root.progress; phase: root.aura-phase; beat: root.aura-beat; seed: root.now.ms; picked(v) => { root.seek(v); } }
                             Label { text: root.now.time; color: T.dim; font-size: 11px; width: 36px; }
                         }
                     }
@@ -645,7 +848,7 @@ export component App inherits Window {
                     }
                     VerticalLayout {
                         alignment: center;
-                        RoundButton { icon: @image-url("../assets/icons/queue.svg"); on: root.page == "queue"; clicked => { root.open-page("queue"); keys.focus(); } }
+                        queue-button := RoundButton { icon: @image-url("../assets/icons/queue.svg"); on: root.page == "queue" || Drag.active; size: Drag.active ? 48px : 40px; clicked => { root.open-page("queue"); keys.focus(); } }
                     }
                     HorizontalLayout {
                         width: 130px; spacing: 6px;
@@ -673,35 +876,43 @@ export component App inherits Window {
             visible: self.y < parent.height;
             animate y { duration: 420ms; easing: cubic-bezier(0.2, 0.85, 0.15, 1); }
             property <bool> split: root.lyrics-open;
-            property <length> side: split ? min(self.width * 0.34, self.height - 360px) : min(self.width * 0.4, self.height - 160px);
+            property <length> side: split ? min(self.width * 0.34, self.height - 360px) : min(self.width * 0.5, self.height - 390px);
+            property <length> cover-y: split ? 32px : max(56px, (self.height - self.side - 280px) / 2);
             TouchArea { }
+            if root.aura && root.expanded: Aura { width: 100%; height: 100%; phase: root.aura-phase; beat: root.aura-beat; grain: root.grain; }
             Rectangle {
-                x: 56px; y: parent.split ? 32px : (parent.height - self.height) / 2;
-                width: parent.side * (root.playing ? 1 : 0.96); height: self.width;
-                border-radius: 12px; background: T.panel; clip: true;
+                x: parent.split ? 56px : (parent.width - self.width) / 2; y: parent.cover-y;
+                width: parent.side * (root.playing ? 1 : 0.95); height: self.width;
+                border-radius: 16px; background: T.panel; clip: true;
+                drop-shadow-blur: 40px; drop-shadow-color: #00000080;
                 Image { source: root.now.art; width: parent.width; height: parent.height; }
                 animate x, y, width, height { duration: 420ms; easing: cubic-bezier(0.2, 0.85, 0.2, 1); }
             }
             VerticalLayout {
-                x: parent.split ? 56px : 112px + parent.side;
-                y: parent.split ? 48px + parent.side : (parent.height - self.height) / 2;
-                width: parent.split ? parent.side : parent.width - self.x - 56px;
-                height: parent.split ? 256px : 380px;
-                alignment: center; spacing: parent.split ? 8px : 16px;
-                animate x, y, width, height { duration: 420ms; easing: cubic-bezier(0.2, 0.85, 0.2, 1); }
-                Display {
-                    text: root.now.title; font-size: sheet.split ? 28px : 56px;
-                    wrap: sheet.split ? no-wrap : word-wrap; max-height: 160px;
-                    animate font-size { duration: 420ms; }
-                }
-                Label { text: root.now.artist; font-size: sheet.split ? 17px : 22px; color: T.hot; }
-                Label { text: root.now.album; color: T.dim; }
-                Seek { value: root.progress; picked(v) => { root.seek(v); } }
+                width: parent.split ? parent.side : min(parent.width - 112px, 720px);
+                x: parent.split ? 56px : (parent.width - self.width) / 2;
+                y: parent.cover-y + parent.side + 20px;
+                height: 250px; alignment: start; spacing: 6px;
+                animate x, y, width { duration: 420ms; easing: cubic-bezier(0.2, 0.85, 0.2, 1); }
+                Marquee { text: root.now.title; font-size: sheet.split ? 26px : 36px; family: T.display; weight: 800; centered: !sheet.split; }
+                Marquee { text: root.now.artist; font-size: 18px; tint: T.hot; centered: !sheet.split; }
+                Marquee { text: root.now.album; tint: T.dim; centered: !sheet.split; }
+                Wave { height: 48px; value: root.progress; phase: root.aura-phase; beat: root.aura-beat; seed: root.now.ms; picked(v) => { root.seek(v); } }
                 HorizontalLayout {
-                    alignment: start; spacing: 14px;
-                    RoundButton { icon: root.ic-prev; size: 48px; clicked => { root.prev(); } }
-                    RoundButton { icon: root.playing ? root.ic-pause : root.ic-play; solid: true; size: 60px; clicked => { root.toggle(); } }
-                    RoundButton { icon: root.ic-next; size: 48px; clicked => { root.next(); } }
+                    height: 16px;
+                    Label { text: root.elapsed; color: T.dim; font-size: 11px; }
+                    Label { text: root.now.time; color: T.dim; font-size: 11px; horizontal-alignment: right; }
+                }
+                HorizontalLayout {
+                    alignment: center; spacing: 14px; height: 68px;
+                    VerticalLayout { alignment: center; RoundButton { size: 40px; icon: @image-url("../assets/icons/shuffle.svg"); on: root.shuffle;
+                        clicked => { root.shuffle = !root.shuffle; root.shuffle-changed(); } } }
+                    VerticalLayout { alignment: center; RoundButton { icon: root.ic-prev; size: 48px; clicked => { root.prev(); } } }
+                    VerticalLayout { alignment: center; RoundButton { icon: root.playing ? root.ic-pause : root.ic-play; solid: true; size: 60px; clicked => { root.toggle(); } } }
+                    VerticalLayout { alignment: center; RoundButton { icon: root.ic-next; size: 48px; clicked => { root.next(); } } }
+                    VerticalLayout { alignment: center; RoundButton { size: 40px; on: root.repeat > 0;
+                        icon: root.repeat == 2 ? @image-url("../assets/icons/repeat-one.svg") : @image-url("../assets/icons/repeat.svg");
+                        clicked => { root.repeat = mod(root.repeat + 1, 3); root.mode-changed(); } } }
                 }
             }
             if root.expanded && root.lyrics-open: Rectangle {
@@ -747,32 +958,69 @@ export component App inherits Window {
         // Right-click menu
         if Menu.open: TouchArea {
             width: 100%; height: 100%;
-            pointer-event(e) => { if (e.kind == PointerEventKind.down) { Menu.open = false; } }
+            pointer-event(e) => { if (e.kind == PointerEventKind.down) { Menu.open = false; keys.focus(); } }
         }
         if Menu.open: Rectangle {
             property <float> shown: 0;
             init => { self.shown = 1; }
-            width: 200px; height: 136px; border-radius: 14px; background: T.panel; border-width: 1px; border-color: T.line;
-            x: min(Menu.x, root.width - self.width - 8px);
-            y: min(Menu.y, root.height - self.height - 8px) + (1 - self.shown) * 8px;
+            width: 260px; height: body-column.preferred-height; border-radius: 16px;
+            background: T.panel; border-width: 1px; border-color: T.line;
+            drop-shadow-blur: 30px; drop-shadow-color: #000000a0;
+            x: clamp(Menu.x, 8px, root.width - self.width - 8px);
+            y: clamp(Menu.y, 8px, root.height - self.height - 8px) + (1 - self.shown) * 8px;
             opacity: self.shown;
             animate shown { duration: 160ms; easing: ease-out; }
-            for item[i] in [{ n: "Play", icon: root.ic-play }, { n: "Add to queue", icon: @image-url("../assets/icons/queue.svg") },
-                    { n: "Open in Spotify", icon: @image-url("../assets/icons/external.svg") }]: Rectangle {
-                x: 6px; y: 8px + i * 40px; width: parent.width - 12px; height: 40px; border-radius: 9px;
-                background: m.has-hover ? T.line : transparent;
-                Icon { x: 10px; y: 11px; source: item.icon; }
-                Label { x: 38px; height: parent.height; width: parent.width - 44px; text: item.n; }
-                m := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        if (i == 0) { root.play-track(Menu.track); }
-                        else if (i == 1) { root.queue-track(Menu.track); }
-                        else { root.open-track(Menu.track); }
-                        Menu.open = false; keys.focus();
+            TouchArea { }
+            body-column := VerticalLayout {
+                padding: 8px; spacing: 2px;
+                HorizontalLayout {
+                    padding: 6px; spacing: 10px; height: 56px;
+                    Rectangle { width: 44px; height: 44px; border-radius: 8px; clip: true; background: T.line;
+                        Image { source: Menu.track.art; width: parent.width; height: parent.height; } }
+                    VerticalLayout {
+                        alignment: center; min-width: 0px;
+                        Marquee { text: Menu.track.title; weight: 700; }
+                        Marquee { text: Menu.track.artist; tint: T.dim; font-size: 12px; }
+                    }
+                }
+                Rectangle { height: 1px; background: T.line; }
+                if Menu.level == 0: VerticalLayout {
+                    MenuItem { icon: root.ic-play; text: "Play"; clicked => { root.play-track(Menu.track); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: root.ic-next; text: "Play next"; clicked => { root.queue-track(Menu.track, true); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: @image-url("../assets/icons/queue.svg"); text: "Add to queue"; clicked => { root.queue-track(Menu.track, false); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: @image-url("../assets/icons/playlists.svg"); text: "Add to playlist  ›"; clicked => { root.load-my-lists(); Menu.level = 1; } }
+                    if Menu.row >= 0 && root.can-reorder && (root.page == "queue" || root.page == "playlist"): MenuItem {
+                        icon: @image-url("../assets/icons/remove.svg");
+                        text: root.page == "queue" ? "Remove from queue" : "Remove from playlist";
+                        clicked => { root.remove-row(Menu.row); Menu.open = false; keys.focus(); }
+                    }
+                    MenuItem { icon: @image-url("../assets/icons/external.svg"); text: "Open in Spotify"; clicked => { root.open-track(Menu.track); Menu.open = false; keys.focus(); } }
+                }
+                if Menu.level == 1: VerticalLayout {
+                    MenuItem { icon: @image-url("../assets/icons/left.svg"); text: "Back"; clicked => { Menu.level = 0; } }
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px;
+                        Field {
+                            placeholder: "New playlist name"; text-size: 14px;
+                            accepted => { root.new-list(self.text, Menu.track); Menu.open = false; keys.focus(); }
+                        }
+                    }
+                    Flickable {
+                        height: min(200px, root.my-lists.length * 36px);
+                        content-height: root.my-lists.length * 36px;
+                        for list[i] in root.my-lists: MenuItem {
+                            y: i * 36px; width: parent.width; icon: @image-url("../assets/icons/playlists.svg"); text: list.name;
+                            clicked => { root.add-to-list(list.id, Menu.track); Menu.open = false; keys.focus(); }
+                        }
                     }
                 }
             }
+        }
+
+        // The song under the pointer while dragging
+        if Drag.active: Rectangle {
+            x: Drag.x + 12px; y: Drag.y - 20px; width: 220px; height: 40px; border-radius: 20px; background: T.line;
+            Label { x: 16px; width: parent.width - 32px; height: parent.height; text: Drag.track.title; font-weight: 700; }
         }
 
         // Short confirmation above the player bar
