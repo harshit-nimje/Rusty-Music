@@ -24,7 +24,7 @@ keyring = { version = "3", features = ["windows-native"] }
 slint-build = "1.19"
 
 [profile.release]
-lto = true
-codegen-units = 1
+lto = false
+codegen-units = 16
 strip = "debuginfo"
 panic = "abort"
