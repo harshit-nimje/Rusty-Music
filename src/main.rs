@@ -4,6 +4,7 @@ mod api;
 mod art;
 mod audio;
 mod demo;
+mod home;
 mod lyrics;
 mod store;
 
@@ -32,6 +33,8 @@ struct Shared {
     play: Mutex<Playback>,
     songs: Mutex<Vec<Song>>,
     lists: Mutex<Vec<List>>,
+    shelves: Mutex<Vec<home::Shelf>>,
+    queue: Mutex<Vec<Song>>,
     art: art::Art,
     audio: Mutex<Option<audio::Audio>>,
     generation: AtomicU64,
@@ -85,6 +88,33 @@ fn show_lists(ui: &App, ctx: &Ctx, lists: Vec<List>) {
     ui.set_playlists(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
+fn show_shelves(ui: &App, ctx: &Ctx, shelves: Vec<home::Shelf>) {
+    let rows: Vec<Shelf> = shelves
+        .iter()
+        .map(|shelf| {
+            let cards: Vec<Card> = shelf
+                .items
+                .iter()
+                .map(|item| {
+                    let (title, sub, url) = match item {
+                        home::Item::Song(s) => (&s.title, &s.artist, &s.art_url),
+                        home::Item::List(l) => (&l.name, &l.info, &l.art_url),
+                    };
+                    Card {
+                        title: title.as_str().into(),
+                        sub: sub.as_str().into(),
+                        art_url: url.as_str().into(),
+                        art: image_for(ctx, url),
+                    }
+                })
+                .collect();
+            Shelf { title: shelf.title.into(), cards: ModelRc::from(Rc::new(VecModel::from(cards))) }
+        })
+        .collect();
+    *ctx.shelves.lock().unwrap() = shelves;
+    ui.set_shelves(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
 /// Puts a freshly downloaded cover into every place that is waiting for it.
 fn apply_art(ui: &App, url: &str, image: slint::Image) {
     let tracks = ui.get_tracks();
@@ -99,6 +129,14 @@ fn apply_art(ui: &App, url: &str, image: slint::Image) {
         if let Some(mut p) = lists.row_data(i).filter(|p| p.art_url == url) {
             p.art = image.clone();
             lists.set_row_data(i, p);
+        }
+    }
+    for shelf in ui.get_shelves().iter() {
+        for i in 0..shelf.cards.row_count() {
+            if let Some(mut c) = shelf.cards.row_data(i).filter(|c| c.art_url == url) {
+                c.art = image.clone();
+                shelf.cards.set_row_data(i, c);
+            }
         }
     }
     let mut now = ui.get_now();
@@ -140,6 +178,7 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
     ui.set_status("".into());
     ui.set_page(page.into());
     let title = match page {
+        "home" => "Home",
         "liked" => "Liked",
         "recent" => "Recent",
         "playlists" => "Playlists",
@@ -152,11 +191,17 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
         match page {
             "playlists" => show_lists(ui, ctx, demo::lists()),
             "about" | "search" => {}
+            "home" => show_shelves(ui, ctx, home::demo()),
             _ => show_songs(ui, ctx, demo::songs()),
         }
         return;
     }
     match page {
+        // The last shelves stay on screen while fresh ones load.
+        "home" => load(ui, ctx, home::fetch, |ui, ctx, (shelves, note)| {
+            show_shelves(ui, ctx, shelves);
+            ui.set_status(note.unwrap_or_default().into());
+        }),
         "liked" => load(
             ui,
             ctx,
@@ -192,7 +237,7 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
 
 fn enter(ui: &App, ctx: &Ctx) {
     ui.set_signed_in(true);
-    open_page(ui, ctx, "liked");
+    open_page(ui, ctx, "home");
 }
 
 fn start_audio(ui: Weak<App>, ctx: Ctx) {
@@ -290,7 +335,12 @@ fn load_lyrics(ui: &App, ctx: &Ctx) {
 
 fn play_index(ui: &App, ctx: &Ctx, index: usize) {
     let songs = ctx.songs.lock().unwrap().clone();
+    play_from(ui, ctx, songs, index);
+}
+
+fn play_from(ui: &App, ctx: &Ctx, songs: Vec<Song>, index: usize) {
     let Some(song) = songs.get(index) else { return };
+    *ctx.queue.lock().unwrap() = songs.clone();
     if ctx.demo.load(Ordering::SeqCst) {
         let mut p = ctx.play.lock().unwrap();
         (p.position, p.duration, p.since, p.paused) = (0, song.ms, Instant::now(), false);
@@ -319,13 +369,32 @@ fn position(p: &Playback) -> u64 {
 }
 
 fn step_demo(ui: &App, ctx: &Ctx, by: isize) {
-    let count = ctx.songs.lock().unwrap().len();
-    if count == 0 {
+    let queue = ctx.queue.lock().unwrap().clone();
+    if queue.is_empty() {
         return;
     }
     let uri = ui.get_now().uri;
-    let at = ctx.songs.lock().unwrap().iter().position(|s| s.uri == uri.as_str()).unwrap_or(0);
-    play_index(ui, ctx, (at as isize + by).rem_euclid(count as isize) as usize);
+    let at = queue.iter().position(|s| s.uri == uri.as_str()).unwrap_or(0);
+    let next = (at as isize + by).rem_euclid(queue.len() as isize) as usize;
+    play_from(ui, ctx, queue, next);
+}
+
+fn open_list(ui: &App, ctx: &Ctx, list: List) {
+    ctx.generation.fetch_add(1, Ordering::SeqCst);
+    ui.set_page("playlist".into());
+    ui.set_headline(list.name.as_str().into());
+    ui.set_status("".into());
+    show_songs(ui, ctx, Vec::new());
+    if ctx.demo.load(Ordering::SeqCst) {
+        show_songs(ui, ctx, demo::songs().into_iter().filter(|s| s.album == list.name).collect());
+        return;
+    }
+    load(
+        ui,
+        ctx,
+        move |api| Ok(api::songs(&api.get(&format!("/playlists/{}/items?limit=50", list.id))?["items"])),
+        |ui, ctx, songs| show_songs(ui, ctx, songs),
+    );
 }
 
 /// A windowed exe has no console, so failures are written to a file the user can send.
@@ -380,6 +449,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }),
         songs: Default::default(),
         lists: Default::default(),
+        shelves: Default::default(),
+        queue: Default::default(),
         art,
         audio: Default::default(),
         generation: Default::default(),
@@ -433,7 +504,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     on!(on_demo, |ui, ctx| {
         ctx.demo.store(true, Ordering::SeqCst);
         enter(&ui, &ctx);
-        play_index(&ui, &ctx, 0);
+        play_from(&ui, &ctx, demo::songs(), 0);
     });
     on!(on_logout, |ui, ctx| {
         if !ctx.demo.swap(false, Ordering::SeqCst) {
@@ -452,6 +523,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_elapsed(clock(0));
         show_songs(&ui, &ctx, Vec::new());
         show_lists(&ui, &ctx, Vec::new());
+        show_shelves(&ui, &ctx, Vec::new());
         ui.set_status("".into());
         ui.set_signed_in(false);
     });
@@ -459,23 +531,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         open_page(&ui, &ctx, &page);
     });
     on!(on_open_playlist, |ui, ctx, index| {
-        let Some(list) = ctx.lists.lock().unwrap().get(index as usize).cloned() else { return };
-        ui.set_page("playlist".into());
-        ui.set_headline(list.name.as_str().into());
-        show_songs(&ui, &ctx, Vec::new());
-        if ctx.demo.load(Ordering::SeqCst) {
-            let songs = demo::songs().into_iter().filter(|s| s.album == list.name).collect();
-            show_songs(&ui, &ctx, songs);
-            return;
+        let list = ctx.lists.lock().unwrap().get(index as usize).cloned();
+        if let Some(list) = list {
+            open_list(&ui, &ctx, list);
         }
-        load(
-            &ui,
-            &ctx,
-            move |api| {
-                Ok(api::songs(&api.get(&format!("/playlists/{}/items?limit=50", list.id))?["items"]))
-            },
-            |ui, ctx, songs| show_songs(ui, ctx, songs),
-        );
+    });
+    on!(on_open_card, |ui, ctx, shelf, index| {
+        let Some(shelf) = ctx.shelves.lock().unwrap().get(shelf as usize).cloned() else { return };
+        match shelf.items.get(index as usize) {
+            Some(home::Item::List(list)) => open_list(&ui, &ctx, list.clone()),
+            Some(home::Item::Song(picked)) => {
+                let songs: Vec<Song> = shelf
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        home::Item::Song(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let at = songs.iter().position(|s| s.uri == picked.uri).unwrap_or(0);
+                play_from(&ui, &ctx, songs, at);
+            }
+            None => {}
+        }
+    });
+    on!(on_need_card_art, |ui, ctx, shelf, index| {
+        let card = ui.get_shelves().row_data(shelf as usize).and_then(|s| s.cards.row_data(index as usize));
+        if let Some(card) = card {
+            ctx.art.get(&card.art_url);
+        }
     });
 
     let debounce = Rc::new(Timer::default());

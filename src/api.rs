@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 pub const REDIRECT: &str = "http://127.0.0.1:8888/callback";
 const SCOPES: &str = "streaming user-read-email user-read-private user-read-playback-state \
-user-modify-playback-state user-library-read user-read-recently-played \
+user-modify-playback-state user-library-read user-read-recently-played user-top-read \
 playlist-read-private playlist-read-collaborative";
 const PLAYER_PAGE: &str = include_str!("player.html");
 
@@ -283,6 +283,26 @@ pub fn lists(items: &Value) -> Vec<List> {
         .collect()
 }
 
+/// Playlist IDs the listening history was played from, newest first, without repeats.
+pub fn recent_playlist_ids(items: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for item in items.as_array().into_iter().flatten() {
+        let uri = item["context"]["uri"].as_str().unwrap_or_default();
+        if let Some(id) = uri.strip_prefix("spotify:playlist:") {
+            if !ids.iter().any(|seen| seen == id) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids
+}
+
+/// Keeps the first appearance of each track.
+pub fn unique(songs: Vec<Song>) -> Vec<Song> {
+    let mut seen = std::collections::HashSet::new();
+    songs.into_iter().filter(|s| seen.insert(s.uri.clone())).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +320,14 @@ mod tests {
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].artist, "A, B");
         assert_eq!(out[1].art_url, "mid");
+    }
+
+    #[test]
+    fn history_gives_each_playlist_and_track_once() {
+        let from = |id: &str| json!({ "context": { "uri": format!("spotify:playlist:{id}") }, "track": track("a") });
+        let items = json!([from("x"), { "context": null }, from("y"), from("x")]);
+        assert_eq!(recent_playlist_ids(&items), ["x", "y"]);
+        assert_eq!(unique(songs(&items)).len(), 1);
     }
 
     #[test]

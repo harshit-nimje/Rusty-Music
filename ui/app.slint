@@ -10,6 +10,9 @@ export struct Playlist { name: string, info: string, id: string, art-url: string
 export struct LyricWord { text: string, start: int, end: int }
 export struct LyricLine { start: int, words: [LyricWord] }
 
+export struct Card { title: string, sub: string, art-url: string, art: image }
+export struct Shelf { title: string, cards: [Card] }
+
 global T {
     out property <color> bg: #0f0d0c;
     out property <color> panel: #181513;
@@ -188,6 +191,67 @@ component TrackRow inherits Rectangle {
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.play(); } }
 }
 
+// A cover that lifts on hover. The artwork itself is never covered or tinted.
+component CardView inherits Rectangle {
+    in property <Card> card;
+    callback open;
+    callback need-art;
+    width: 176px; height: 236px;
+    init => { root.need-art(); }
+    Rectangle {
+        y: ta.pressed ? 6px : ta.has-hover ? 0px : 8px;
+        width: parent.width; height: parent.height - 8px;
+        animate y { duration: 220ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        Rectangle {
+            x: 0px; y: 0px; width: 176px; height: 176px; border-radius: 8px; background: T.panel; clip: true;
+            Image { source: root.card.art; width: parent.width; height: parent.height; }
+        }
+        Label { x: 0px; y: 184px; width: parent.width; height: 22px; text: root.card.title; font-weight: 700;
+            color: ta.has-hover ? T.hot : T.ink; animate color { duration: 160ms; } }
+        Label { x: 0px; y: 206px; width: parent.width; height: 18px; text: root.card.sub; color: T.dim; font-size: 12px; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+}
+
+component Carousel inherits Rectangle {
+    in property <Shelf> shelf;
+    callback open(int);
+    callback need-art(int);
+    height: 296px;
+    property <length> step: 196px;
+    property <length> furthest: max(0px, shelf.cards.length * step - 20px - self.width);
+    property <length> offset;
+    function move(by: length) { self.offset = clamp(self.offset + by, 0px, self.furthest); }
+    Display { x: 0px; y: 0px; height: 40px; width: parent.width - 100px; text: root.shelf.title; font-size: 26px; }
+    if root.furthest > 0px: HorizontalLayout {
+        x: parent.width - self.width; y: 0px; height: 40px; width: 84px; spacing: 4px;
+        RoundButton { icon: "M15 4 L7 12 L15 20 L17 18 L11 12 L17 6 Z"; opacity: root.offset > 0px ? 1 : 0.3;
+            clicked => { root.move(-root.step * 3); } }
+        RoundButton { icon: "M9 4 L17 12 L9 20 L7 18 L13 12 L7 6 Z"; opacity: root.offset < root.furthest ? 1 : 0.3;
+            clicked => { root.move(root.step * 3); } }
+    }
+    TouchArea {
+        y: 52px; height: parent.height - self.y;
+        // Sideways scrolling moves the row; vertical scrolling is left to the page.
+        scroll-event(e) => {
+            if (abs(e.delta-x) > abs(e.delta-y)) { root.move(-e.delta-x); return accept; }
+            reject
+        }
+        Rectangle {
+            clip: true;
+            Rectangle {
+                x: -root.offset; width: parent.width;
+                animate x { duration: 420ms; easing: cubic-bezier(0.2, 0.85, 0.2, 1); }
+                for card[i] in root.shelf.cards: CardView {
+                    x: i * root.step; y: 0px; card: card;
+                    open => { root.open(i); }
+                    need-art => { root.need-art(i); }
+                }
+            }
+        }
+    }
+}
+
 component Seek inherits Rectangle {
     in property <float> value;
     callback picked(float);
@@ -220,8 +284,9 @@ export component App inherits Window {
     in-out property <bool> signed-in;
     in-out property <string> client-id;
     in-out property <string> status;
-    in-out property <string> page: "liked";
-    in-out property <string> headline: "Liked";
+    in-out property <string> page: "home";
+    in-out property <string> headline: "Home";
+    in-out property <[Shelf]> shelves;
     in-out property <bool> busy;
     in-out property <[Track]> tracks;
     in-out property <[Playlist]> playlists;
@@ -252,6 +317,8 @@ export component App inherits Window {
     callback seek(float);
     callback set-volume(float);
     callback open-link;
+    callback open-card(int, int);
+    callback need-card-art(int, int);
     callback show-lyrics;
     callback open-lyrics-folder;
 
@@ -302,7 +369,7 @@ export component App inherits Window {
                 height: 76px; padding-left: 40px; padding-right: 40px; spacing: 30px;
                 VerticalLayout { alignment: center; Display { text: "rustify."; font-size: 24px; color: T.hot; } }
                 Rectangle { width: 24px; }
-                for item in [{ id: "liked", name: "Liked" }, { id: "recent", name: "Recent" },
+                for item in [{ id: "home", name: "Home" }, { id: "liked", name: "Liked" }, { id: "recent", name: "Recent" },
                              { id: "playlists", name: "Playlists" }, { id: "search", name: "Search" },
                              { id: "about", name: "About" }]: VerticalLayout {
                     alignment: center;
@@ -332,10 +399,10 @@ export component App inherits Window {
                     padding-left: 40px; padding-right: 28px; spacing: 12px;
 
                     HorizontalLayout {
-                        height: 92px; spacing: 20px;
-                        Display { text: root.headline; font-size: 72px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                        height: root.page == "home" ? 56px : 92px; spacing: 20px;
+                        Display { text: root.headline; font-size: root.page == "home" ? 40px : 72px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
                         VerticalLayout {
-                            alignment: end; padding-bottom: 20px;
+                            alignment: end; padding-bottom: root.page == "home" ? 8px : 20px;
                             Label { text: root.busy ? "Loading…" : root.status; color: T.dim; horizontal-alignment: right; }
                         }
                     }
@@ -350,6 +417,17 @@ export component App inherits Window {
                             current: track.uri == root.now.uri; moving: root.playing;
                             need-art => { root.need-art(i); }
                             play => { root.play-index(i); keys.focus(); }
+                        }
+                    }
+                    if root.page == "home": Flickable {
+                        content-height: shelves-column.preferred-height;
+                        shelves-column := VerticalLayout {
+                            width: parent.width; alignment: start; spacing: 20px; padding-bottom: 24px;
+                            for shelf[s] in root.shelves: Carousel {
+                                shelf: shelf;
+                                open(i) => { root.open-card(s, i); keys.focus(); }
+                                need-art(i) => { root.need-card-art(s, i); }
+                            }
                         }
                     }
                     if root.page == "playlists": ListView {
