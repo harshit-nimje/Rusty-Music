@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 pub const REDIRECT: &str = "http://127.0.0.1:8888/callback";
 const SCOPES: &str = "streaming user-read-email user-read-private user-read-playback-state \
 user-modify-playback-state user-library-read user-read-recently-played user-top-read \
-playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public";
+playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public \
+user-library-modify user-follow-read user-follow-modify";
 const PLAYER_PAGE: &str = include_str!("player.html");
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -22,10 +23,31 @@ pub struct Song {
     pub ms: u64,
     pub uri: String,
     pub art_url: String,
+    pub album_id: String,
+    pub artist_id: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub enum Kind {
+    #[default]
+    Playlist,
+    Album,
+    Artist,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Playlist => "playlist",
+            Kind::Album => "album",
+            Kind::Artist => "artist",
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub struct List {
+    pub kind: Kind,
     pub owner: String,
     pub collaborative: bool,
     pub name: String,
@@ -193,8 +215,64 @@ impl Api {
             .header("Authorization", &auth)
             .call()
             .map_err(|e| e.to_string())?;
+        // One polite retry when rate limited and the wait is short.
+        if res.status().as_u16() == 429 {
+            let wait = res.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+            if let Some(wait) = wait.filter(|w| *w <= 5) {
+                std::thread::sleep(Duration::from_secs(wait));
+                res = agent()
+                    .get(format!("https://api.spotify.com/v1{path}"))
+                    .header("Authorization", &auth)
+                    .call()
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         check(res.status().as_u16())?;
         res.body_mut().read_json().map_err(|e| e.to_string())
+    }
+
+    /// Every item of a paged endpoint, up to `cap`. `path` must already contain a `?`.
+    pub fn all(&self, path: &str, cap: usize) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        for offset in (0..cap).step_by(50) {
+            let v = self.get(&format!("{path}&limit=50&offset={offset}"))?;
+            out.extend(v["items"].as_array().cloned().unwrap_or_default());
+            if v["next"].is_null() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Is this URI liked, saved or followed?
+    pub fn saved_in_library(&self, uri: &str) -> Result<bool, String> {
+        Ok(self.get(&format!("/me/library/contains?uris={uri}"))?[0].as_bool().unwrap_or(false))
+    }
+
+    pub fn set_in_library(&self, uri: &str, save: bool) -> Result<(), String> {
+        let auth = format!("Bearer {}", self.token()?);
+        let url = format!("https://api.spotify.com/v1/me/library?uris={uri}");
+        let res = if save {
+            agent().put(url).header("Authorization", &auth).send_empty()
+        } else {
+            agent().delete(url).header("Authorization", &auth).call()
+        };
+        check(res.map_err(|e| e.to_string())?.status().as_u16())
+    }
+
+    /// Search results are capped at 10 a page, so ask for a few pages.
+    pub fn search(&self, kind: &str, query: &str, pages: usize) -> Result<Vec<Value>, String> {
+        let q: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        let mut out = Vec::new();
+        for page in 0..pages {
+            let v = self.get(&format!("/search?type={kind}&limit=10&offset={}&q={q}", page * 10))?;
+            let found = &v[format!("{kind}s")];
+            out.extend(found["items"].as_array().cloned().unwrap_or_default());
+            if found["next"].is_null() {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Playlist edits: `method` is POST, PUT or DELETE.
@@ -276,6 +354,8 @@ pub fn song(v: &Value) -> Option<Song> {
         ms: v["duration_ms"].as_u64().unwrap_or(0),
         uri: uri.into(),
         art_url: smallest_useful(&v["album"]["images"]),
+        album_id: v["album"]["id"].as_str().unwrap_or_default().into(),
+        artist_id: v["artists"][0]["id"].as_str().unwrap_or_default().into(),
     })
 }
 
@@ -304,12 +384,49 @@ pub fn lists(items: &Value) -> Vec<List> {
         .iter()
         .filter_map(|p| {
             Some(List {
+                kind: Kind::Playlist,
                 owner: p["owner"]["id"].as_str().unwrap_or_default().into(),
                 collaborative: p["collaborative"].as_bool().unwrap_or(false),
                 id: p["id"].as_str()?.into(),
                 name: p["name"].as_str().unwrap_or_default().into(),
                 info: format!("by {}", p["owner"]["display_name"].as_str().unwrap_or("Spotify")),
                 art_url: smallest_useful(&p["images"]),
+            })
+        })
+        .collect()
+}
+
+/// Albums, from search, an artist page or the saved list (which wraps each in "album").
+pub fn albums(items: &[Value]) -> Vec<List> {
+    items
+        .iter()
+        .filter_map(|i| {
+            let a = if i["album"].is_object() { &i["album"] } else { i };
+            let year = a["release_date"].as_str().unwrap_or_default().get(..4).unwrap_or_default();
+            let by = a["artists"][0]["name"].as_str().unwrap_or_default();
+            Some(List {
+                kind: Kind::Album,
+                id: a["id"].as_str()?.into(),
+                name: a["name"].as_str().unwrap_or_default().into(),
+                info: if year.is_empty() { by.into() } else { format!("{by} · {year}") },
+                art_url: smallest_useful(&a["images"]),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+pub fn artists(items: &[Value]) -> Vec<List> {
+    items
+        .iter()
+        .filter_map(|a| {
+            Some(List {
+                kind: Kind::Artist,
+                id: a["id"].as_str()?.into(),
+                name: a["name"].as_str().unwrap_or_default().into(),
+                info: "Artist".into(),
+                art_url: smallest_useful(&a["images"]),
+                ..Default::default()
             })
         })
         .collect()

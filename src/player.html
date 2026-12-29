@@ -9,6 +9,7 @@ window.giveToken = t => waiting.splice(0).forEach(cb => cb(t));
 window.control = (name, value) => {
   if (!player) return;
   if (name === 'toggle') player.togglePlay();
+  if (name === 'pause') player.pause();
   if (name === 'next') player.nextTrack();
   if (name === 'prev') player.previousTrack();
   if (name === 'seek') player.seek(value);
@@ -28,6 +29,7 @@ window.onSpotifyWebPlaybackSDKReady = () => {
     const t = s.track_window.current_track;
     send({ type: 'state', shuffle: s.shuffle, repeat: s.repeat_mode, paused: s.paused, position: s.position, duration: s.duration,
       title: t.name, artist: t.artists.map(a => a.name).join(', '), album: t.album.name,
+      artistId: ((t.artists[0] || {}).uri || '').split(':')[2] || '', albumId: (t.album.uri || '').split(':')[2] || '',
       uri: t.uri, art: (t.album.images[0] || {}).url || '' });
   });
   player.connect();

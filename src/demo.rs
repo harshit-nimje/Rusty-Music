@@ -23,6 +23,8 @@ pub fn songs() -> Vec<Song> {
         ms: secs * 1000,
         uri: format!("demo:{i}"),
         art_url: format!("demo:{album}"),
+        album_id: format!("demo:{album}"),
+        artist_id: format!("demo:{artist}"),
     })
     .collect()
 }
@@ -31,6 +33,7 @@ pub fn lists() -> Vec<List> {
     ["Night Market", "Harbour", "Rooftops"]
         .iter()
         .map(|name| List {
+            kind: Default::default(),
             owner: "me".into(),
             collaborative: false,
             name: name.to_string(),

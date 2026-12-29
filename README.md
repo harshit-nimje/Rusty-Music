@@ -34,7 +34,13 @@ Stats shows Spotify's own top songs and artists for the last 4 weeks, 6 months o
 **In Rusty Music** counts what you play in this app: minutes listened, plays and your top songs
 and artists, kept in `%LOCALAPPDATA%\Rusty Music\stats.json`.
 
-Keys: `Space` play/pause, `Ctrl+K` search, `Esc` close now playing.
+Search covers songs, artists, albums and playlists. Right-click a song to like it or jump to its artist
+or album. **Library** holds playlists, saved albums and followed artists. With Autoplay on (About page), the
+last song in your queue is followed by more from the same artist and your favourites. The clock button on the
+now playing sheet is a sleep timer. Restarting brings back your last queue, paused.
+
+Keys: `Space` play/pause, `Ctrl+K` search, `Esc` close now playing, `Alt+←` back, `Ctrl+←/→` previous/next,
+`←/→` seek 5 s, `Ctrl+↑/↓` volume, `M` mute, `Ctrl+L` like, `Ctrl+S` shuffle, `Ctrl+R` repeat.
 
 ## Know before you use it
 
@@ -42,7 +48,8 @@ Keys: `Space` play/pause, `Ctrl+K` search, `Esc` close now playing.
   its core experience, and its branding rules restrict look-alike names. Spotify may revoke access.
 - The native UI is Rust ([Slint](https://slint.dev)). Audio runs in a hidden page using the official SDK.
 - The Client ID and refresh token are kept in Windows Credential Manager.
-- Limits for now: first 200 liked songs, first 50 tracks of your own playlists, 10 search results.
+- Liking, saving and following need new permissions: log out and connect once after updating.
+- Limits: 2000 liked songs or playlist tracks, 30 song results, 50 followed artists.
 
 ## Licences
 

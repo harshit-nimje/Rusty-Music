@@ -9,6 +9,8 @@ pub struct Queue {
     queued: usize,
     /// The order before shuffling, to restore.
     unshuffled: Vec<Song>,
+    /// How far into `order` the list last handed to Spotify reaches.
+    sent: usize,
 }
 
 impl Queue {
@@ -103,9 +105,31 @@ impl Queue {
         self.current().cloned()
     }
 
+    /// Appends songs that are not already queued. Returns how many were new.
+    pub fn extend(&mut self, songs: Vec<Song>) -> usize {
+        let before = self.order.len();
+        for song in songs {
+            if !self.order.iter().any(|s| s.uri == song.uri) {
+                self.order.push(song);
+            }
+        }
+        self.order.len() - before
+    }
+
+    /// Spotify only holds a slice of the queue; true once playback reaches the end of it.
+    pub fn needs_refill(&self) -> bool {
+        self.at + 1 >= self.sent && self.sent > 0 && self.sent < self.order.len()
+    }
+
+    /// Everything needed to carry on after a restart.
+    pub fn snapshot(&self) -> (&[Song], usize) {
+        (&self.order, self.at)
+    }
+
     /// Up to 100 tracks around the current one, and where it sits among them.
-    pub fn window(&self) -> (Vec<String>, usize) {
+    pub fn window(&mut self) -> (Vec<String>, usize) {
         let start = self.at.saturating_sub(20);
+        self.sent = (start + 100).min(self.order.len());
         (self.order.iter().skip(start).take(100).map(|s| s.uri.clone()).collect(), self.at - start)
     }
 }
@@ -136,6 +160,19 @@ mod tests {
         assert!(q.follow(&song("z")));
         assert_eq!(names(&q), ["b", "c"]);
         assert!(!q.follow(&song("elsewhere")));
+    }
+
+    #[test]
+    fn refills_past_the_window_and_extends_without_repeats() {
+        let mut q = Queue::default();
+        q.start((0..150).map(|i| song(&i.to_string())).collect(), 0, false);
+        q.window();
+        assert!(!q.needs_refill());
+        q.step(99, false);
+        assert!(q.needs_refill());
+        q.window();
+        assert!(!q.needs_refill());
+        assert_eq!(q.extend(vec![song("3"), song("new"), song("new")]), 1);
     }
 
     #[test]

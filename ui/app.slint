@@ -4,7 +4,7 @@ import "../assets/fonts/BricolageGrotesque_500Medium.ttf";
 import "../assets/fonts/Manrope_500Medium.ttf";
 import "../assets/fonts/Manrope_700Bold.ttf";
 
-export struct Track { title: string, artist: string, album: string, time: string, uri: string, ms: int, art-url: string, art: image }
+export struct Track { title: string, artist: string, album: string, time: string, uri: string, ms: int, art-url: string, art: image, album-id: string, artist-id: string }
 export struct Playlist { name: string, info: string, id: string, art-url: string, art: image }
 
 export struct LyricWord { text: string, start: int, end: int }
@@ -12,7 +12,7 @@ export struct LyricRow { words: [LyricWord] }
 export struct LyricLine { start: int, top: int, height: int, rows: [LyricRow] }
 export struct Stat { name: string, sub: string, art-url: string, art: image, count: int, share: float }
 
-export struct Card { title: string, sub: string, uri: string, ms: int, artist: string, art-url: string, art: image }
+export struct Card { title: string, sub: string, uri: string, ms: int, artist: string, art-url: string, art: image, album-id: string, artist-id: string }
 export struct Shelf { title: string, cards: [Card] }
 
 export global T {
@@ -43,8 +43,11 @@ export global Menu {
     in-out property <int> row;
     // 0 the actions, 1 the playlist picker
     in-out property <int> level;
+    in-out property <bool> liked;
+    callback opened(Track);
     public function show(t: Track, at-x: length, at-y: length, at-row: int) {
         self.track = t; self.x = at-x; self.y = at-y; self.row = at-row; self.level = 0; self.open = true;
+        self.opened(t);
     }
 }
 
@@ -341,7 +344,7 @@ component CardView inherits Rectangle {
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.card.uri != "") {
                 Menu.show({ title: root.card.title, artist: root.card.artist, uri: root.card.uri, ms: root.card.ms,
-                        art-url: root.card.art-url, art: root.card.art },
+                        art-url: root.card.art-url, art: root.card.art, album-id: root.card.album-id, artist-id: root.card.artist-id },
                     self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, -1);
             }
         }
@@ -523,6 +526,28 @@ export component App inherits Window {
     in-out property <float> aura-phase;
     in-out property <float> aura-beat;
     callback mode-changed;
+    // "tracks", "lists" or "" for pages that draw themselves.
+    in-out property <string> view;
+    in-out property <[string]> tabs;
+    in-out property <int> tab;
+    in-out property <string> query;
+    in-out property <string> filter;
+    in-out property <int> sort;
+    in-out property <bool> in-order: true;
+    in-out property <bool> can-back;
+    in-out property <bool> can-save;
+    in-out property <bool> saved;
+    in-out property <bool> liked;
+    in-out property <bool> autoplay: true;
+    callback back;
+    callback tab-changed;
+    callback refine;
+    callback play-all(bool);
+    callback toggle-saved;
+    callback toggle-like(string);
+    callback go-artist(Track);
+    callback go-album(Track);
+    callback cycle-sleep;
     in-out property <string> lyrics-plain;
     in-out property <int> lyric-top;
     in-out property <string> stat-liked;
@@ -587,6 +612,25 @@ export component App inherits Window {
             if (e.modifiers.control && e.text == "k") {
                 root.expanded = false; root.open-page("search"); return accept;
             }
+            if (e.modifiers.alt && e.text == Key.LeftArrow) { root.back(); return accept; }
+            if (e.modifiers.control) {
+                if (e.text == Key.RightArrow) { root.next(); return accept; }
+                if (e.text == Key.LeftArrow) { root.prev(); return accept; }
+                if (e.text == Key.UpArrow) { root.set-volume(min(1, root.volume + 0.05)); return accept; }
+                if (e.text == Key.DownArrow) { root.set-volume(max(0, root.volume - 0.05)); return accept; }
+                if (e.text == "l") { root.toggle-like(root.now.uri); return accept; }
+                if (e.text == "s") { root.shuffle = !root.shuffle; root.shuffle-changed(); return accept; }
+                if (e.text == "r") { root.repeat = mod(root.repeat + 1, 3); root.mode-changed(); return accept; }
+            }
+            if ((e.text == Key.LeftArrow || e.text == Key.RightArrow) && root.now.ms > 0) {
+                root.seek(clamp(root.progress + (e.text == Key.RightArrow ? 5000 : -5000) / root.now.ms, 0, 1));
+                return accept;
+            }
+            if (e.text == "m") {
+                if (root.volume > 0) { root.muted-from = root.volume; root.set-volume(0); }
+                else { root.set-volume(root.muted-from); }
+                return accept;
+            }
             if (e.text == Key.Escape) {
                 if (Menu.open) { Menu.open = false; }
                 else if (root.lyrics-open && root.expanded) { root.lyrics-open = false; }
@@ -629,8 +673,8 @@ export component App inherits Window {
                     active: root.page == "liked"; clicked => { root.open-page("liked"); keys.focus(); } } }
                 VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/clock.svg"); text: "Recent";
                     active: root.page == "recent"; clicked => { root.open-page("recent"); keys.focus(); } } }
-                VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/playlists.svg"); text: "Playlists";
-                    active: root.page == "playlists" || root.page == "playlist"; clicked => { root.open-page("playlists"); keys.focus(); } } }
+                VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/playlists.svg"); text: "Library";
+                    active: root.page == "playlists" || root.page == "playlist" || root.page == "album" || root.page == "artist"; clicked => { root.open-page("playlists"); keys.focus(); } } }
                 VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/search.svg"); text: "Search";
                     active: root.page == "search"; clicked => { root.open-page("search"); keys.focus(); } } }
                 VerticalLayout { alignment: center; NavItem { icon: @image-url("../assets/icons/stats.svg"); text: "Stats";
@@ -657,6 +701,10 @@ export component App inherits Window {
 
                     HorizontalLayout {
                         height: root.page == "home" ? 56px : 92px; spacing: 20px;
+                        if root.can-back: VerticalLayout {
+                            alignment: center;
+                            RoundButton { icon: @image-url("../assets/icons/left.svg"); clicked => { root.back(); keys.focus(); } }
+                        }
                         if !root.renaming: HorizontalLayout {
                             spacing: 12px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; alignment: start;
                             Display { text: root.headline; font-size: root.page == "home" ? 40px : 56px; max-width: root.width - 320px; }
@@ -679,11 +727,38 @@ export component App inherits Window {
                         }
                     }
                     if root.page == "search": Field {
-                        placeholder: "Songs, artists, albums"; text-size: 24px;
+                        placeholder: "Songs, artists, albums, playlists"; text-size: 24px; text <=> root.query;
                         init => { self.grab(); }
                         edited => { root.search(self.text); }
                     }
-                    if root.page == "liked" || root.page == "recent" || root.page == "search" || root.page == "playlist" || root.page == "queue": ListView {
+                    if root.tabs.length > 0: HorizontalLayout {
+                        height: 40px; alignment: start; spacing: 8px;
+                        for name[i] in root.tabs: Pill {
+                            text: name; height: 40px; primary: root.tab == i;
+                            clicked => { root.tab = i; root.tab-changed(); keys.focus(); }
+                        }
+                    }
+                    if root.view == "tracks" && root.page != "queue" && root.page != "search": HorizontalLayout {
+                        height: 40px; spacing: 8px;
+                        Pill { text: "Play"; height: 40px; primary: true; clicked => { root.play-all(false); keys.focus(); } }
+                        Pill { text: "Shuffle"; height: 40px; clicked => { root.play-all(true); keys.focus(); } }
+                        if root.can-save: Pill {
+                            height: 40px;
+                            text: root.page == "artist" ? (root.saved ? "Following" : "Follow") : (root.saved ? "Saved" : "Save");
+                            clicked => { root.toggle-saved(); keys.focus(); }
+                        }
+                        Pill {
+                            height: 40px;
+                            text: "Sort: " + (root.sort == 0 ? "default" : root.sort == 1 ? "title" : root.sort == 2 ? "artist" : root.sort == 3 ? "album" : "length");
+                            clicked => { root.sort = mod(root.sort + 1, 5); root.refine(); keys.focus(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Field {
+                            width: 220px; text-size: 16px; placeholder: "Filter this list"; text <=> root.filter;
+                            edited => { root.refine(); }
+                        }
+                    }
+                    if root.view == "tracks": ListView {
                         for track[i] in root.tracks: TrackRow {
                             track: track; number: i + 1;
                             current: track.uri == root.now.uri; moving: root.playing;
@@ -692,7 +767,7 @@ export component App inherits Window {
                             dropped => {
                                 if (abs(Drag.x - queue-button.absolute-position.x - 20px) < 48px && abs(Drag.y - queue-button.absolute-position.y - 20px) < 48px) {
                                     root.queue-track(Drag.track, false);
-                                } else if (root.can-reorder && Drag.y < root.height - 108px) {
+                                } else if (root.can-reorder && root.in-order && root.filter == "" && root.sort == 0 && Drag.y < root.height - 108px) {
                                     root.move-row(i, i + round(Drag.dy / 64px));
                                 }
                             }
@@ -757,7 +832,7 @@ export component App inherits Window {
                             }
                         }
                     }
-                    if root.page == "playlists": ListView {
+                    if root.view == "lists": ListView {
                         for p[i] in root.playlists: Rectangle {
                             height: 88px;
                             init => { root.need-playlist-art(i); }
@@ -785,7 +860,10 @@ export component App inherits Window {
                         alignment: start; spacing: 14px;
                         Label { text: "Rusty Music is an unofficial hobby client. Music, artwork and data come from Spotify."; }
                         Label { text: "Lyrics by LRCLIB."; color: T.dim; }
-                        Label { text: "Space: play or pause     Ctrl+K: search     Esc: close now playing"; color: T.dim; }
+                        Label { text: "Space play/pause   ·   Ctrl+K search   ·   Esc close   ·   Alt+← back"; color: T.dim; }
+                        Label { text: "Ctrl+←/→ previous/next   ·   ←/→ seek 5 s   ·   Ctrl+↑/↓ volume   ·   M mute"; color: T.dim; }
+                        Label { text: "Ctrl+L like   ·   Ctrl+S shuffle   ·   Ctrl+R repeat"; color: T.dim; }
+                        HorizontalLayout { alignment: start; Pill { text: root.autoplay ? "Autoplay: on" : "Autoplay: off"; clicked => { root.autoplay = !root.autoplay; root.mode-changed(); } } }
                         HorizontalLayout { alignment: start; AboutSlint { width: 180px; } }
                         HorizontalLayout { alignment: start; Pill { text: root.aura ? "Turn aura off" : "Turn aura on"; clicked => { root.aura = !root.aura; root.mode-changed(); } } }
                         HorizontalLayout { alignment: start; Pill { text: "Log out"; clicked => { root.logout(); } } }
@@ -820,6 +898,11 @@ export component App inherits Window {
                             alignment: center; spacing: 3px; min-width: 0px; horizontal-stretch: 1;
                             Marquee { text: root.now.title == "" ? "Nothing playing" : root.now.title; font-size: 18px; family: T.display; weight: 800; }
                             Marquee { text: root.now.artist; tint: T.dim; font-size: 13px; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            RoundButton { size: 32px; icon: @image-url("../assets/icons/heart.svg"); on: root.liked;
+                                clicked => { root.toggle-like(root.now.uri); keys.focus(); } }
                         }
                     }
                     VerticalLayout {
@@ -948,6 +1031,16 @@ export component App inherits Window {
                 }
             }
             RoundButton {
+                x: parent.width - 208px; y: 20px; on: root.liked;
+                icon: @image-url("../assets/icons/heart.svg");
+                clicked => { root.toggle-like(root.now.uri); keys.focus(); }
+            }
+            RoundButton {
+                x: parent.width - 160px; y: 20px;
+                icon: @image-url("../assets/icons/clock.svg");
+                clicked => { root.cycle-sleep(); keys.focus(); }
+            }
+            RoundButton {
                 x: parent.width - 112px; y: 20px; on: root.lyrics-open;
                 icon: @image-url("../assets/icons/lyrics.svg");
                 clicked => { root.lyrics-open = !root.lyrics-open; keys.focus(); }
@@ -988,7 +1081,10 @@ export component App inherits Window {
                     MenuItem { icon: root.ic-play; text: "Play"; clicked => { root.play-track(Menu.track); Menu.open = false; keys.focus(); } }
                     MenuItem { icon: root.ic-next; text: "Play next"; clicked => { root.queue-track(Menu.track, true); Menu.open = false; keys.focus(); } }
                     MenuItem { icon: @image-url("../assets/icons/queue.svg"); text: "Add to queue"; clicked => { root.queue-track(Menu.track, false); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: @image-url("../assets/icons/heart.svg"); text: Menu.liked ? "Remove from Liked" : "Add to Liked"; clicked => { root.toggle-like(Menu.track.uri); Menu.open = false; keys.focus(); } }
                     MenuItem { icon: @image-url("../assets/icons/playlists.svg"); text: "Add to playlist  ›"; clicked => { root.load-my-lists(); Menu.level = 1; } }
+                    if Menu.track.artist-id != "": MenuItem { icon: @image-url("../assets/icons/search.svg"); text: "Go to artist"; clicked => { root.go-artist(Menu.track); Menu.open = false; keys.focus(); } }
+                    if Menu.track.album-id != "": MenuItem { icon: @image-url("../assets/icons/right.svg"); text: "Go to album"; clicked => { root.go-album(Menu.track); Menu.open = false; keys.focus(); } }
                     if Menu.row >= 0 && root.can-reorder && (root.page == "queue" || root.page == "playlist"): MenuItem {
                         icon: @image-url("../assets/icons/remove.svg");
                         text: root.page == "queue" ? "Remove from queue" : "Remove from playlist";

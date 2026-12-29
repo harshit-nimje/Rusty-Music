@@ -4,6 +4,7 @@ mod api;
 mod art;
 mod aura;
 mod audio;
+mod browse;
 mod demo;
 mod home;
 mod lyrics;
@@ -11,7 +12,8 @@ mod queue;
 mod stats;
 mod store;
 
-use api::{Api, List, Song};
+use api::{Api, Kind, List, Song};
+use browse::Found;
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::rc::Rc;
@@ -49,9 +51,23 @@ struct Shared {
     audio: Mutex<Option<audio::Audio>>,
     generation: AtomicU64,
     demo: std::sync::atomic::AtomicBool,
+    /// The open list before filtering and sorting.
+    all: Mutex<Vec<Song>>,
+    here: Mutex<Option<Dest>>,
+    history: Mutex<Vec<(Dest, i32)>>,
+    /// The last song the change hook ran for.
+    heard: Mutex<String>,
+    demo_liked: Mutex<std::collections::HashSet<String>>,
 }
 
 type Ctx = Arc<Shared>;
+
+/// A place the app can be, kept for the back button.
+#[derive(Clone, PartialEq)]
+enum Dest {
+    Page(String),
+    List(List),
+}
 
 fn clock(ms: u64) -> SharedString {
     format!("{}:{:02}", ms / 60_000, ms / 1000 % 60).into()
@@ -75,6 +91,8 @@ fn row(ctx: &Ctx, s: &Song) -> Track {
         ms: s.ms as i32,
         art_url: s.art_url.as_str().into(),
         art: image_for(ctx, &s.art_url),
+        album_id: s.album_id.as_str().into(),
+        artist_id: s.artist_id.as_str().into(),
     }
 }
 
@@ -86,6 +104,8 @@ fn song_of(t: &Track) -> Song {
         ms: t.ms.max(0) as u64,
         uri: t.uri.to_string(),
         art_url: t.art_url.to_string(),
+        album_id: t.album_id.to_string(),
+        artist_id: t.artist_id.to_string(),
     }
 }
 
@@ -212,7 +232,13 @@ fn show_shelves(ui: &App, ctx: &Ctx, shelves: Vec<home::Shelf>) {
                         home::Item::Song(s) => (s.uri.as_str(), s.ms, s.artist.as_str()),
                         home::Item::List(_) => ("", 0, ""),
                     };
+                    let (album_id, artist_id) = match item {
+                        home::Item::Song(s) => (s.album_id.as_str(), s.artist_id.as_str()),
+                        home::Item::List(_) => ("", ""),
+                    };
                     Card {
+                        album_id: album_id.into(),
+                        artist_id: artist_id.into(),
                         uri: uri.into(),
                         ms: ms as i32,
                         artist: artist.into(),
@@ -295,27 +321,113 @@ fn load<T: Send + 'static>(
     });
 }
 
+/// Shows a full list, subject to the filter and sort boxes.
+fn set_list(ui: &App, ctx: &Ctx, songs: Vec<Song>) {
+    *ctx.all.lock().unwrap() = songs;
+    refine(ui, ctx);
+}
+
+fn refine(ui: &App, ctx: &Ctx) {
+    let songs = browse::refine(&ctx.all.lock().unwrap(), &ui.get_filter(), ui.get_sort());
+    show_songs(ui, ctx, songs);
+}
+
+fn show_found(ui: &App, ctx: &Ctx, found: Found) {
+    match found {
+        Found::Songs(songs) => {
+            ui.set_view("tracks".into());
+            set_list(ui, ctx, songs);
+        }
+        Found::Lists(lists) => {
+            ui.set_view("lists".into());
+            show_lists(ui, ctx, lists);
+        }
+    }
+}
+
+/// Moves somewhere new and remembers where we were.
+fn go(ui: &App, ctx: &Ctx, dest: Dest) {
+    let previous = ctx.here.lock().unwrap().replace(dest.clone());
+    if let Some(previous) = previous.filter(|p| *p != dest) {
+        let mut history = ctx.history.lock().unwrap();
+        history.push((previous, ui.get_tab()));
+        if history.len() > 30 {
+            history.remove(0);
+        }
+    }
+    ui.set_tab(0);
+    render(ui, ctx);
+}
+
+fn back(ui: &App, ctx: &Ctx) {
+    let Some((dest, tab)) = ctx.history.lock().unwrap().pop() else { return };
+    *ctx.here.lock().unwrap() = Some(dest);
+    ui.set_tab(tab);
+    render(ui, ctx);
+}
+
 fn open_page(ui: &App, ctx: &Ctx, page: &str) {
+    go(ui, ctx, Dest::Page(page.into()));
+}
+
+fn open_list(ui: &App, ctx: &Ctx, list: List) {
+    go(ui, ctx, Dest::List(list));
+}
+
+/// Draws wherever we are now, from a clean slate.
+fn render(ui: &App, ctx: &Ctx) {
+    let Some(dest) = ctx.here.lock().unwrap().clone() else { return };
     ctx.generation.fetch_add(1, Ordering::SeqCst);
     ui.set_busy(false);
     ui.set_status("".into());
+    ui.set_filter("".into());
+    ui.set_sort(0);
+    ui.set_can_reorder(false);
+    ui.set_in_order(true);
+    ui.set_can_save(false);
+    ui.set_renaming(false);
+    ui.set_can_back(!ctx.history.lock().unwrap().is_empty());
+    set_list(ui, ctx, Vec::new());
+    show_lists(ui, ctx, Vec::new());
+    match dest {
+        Dest::Page(page) => render_page(ui, ctx, &page),
+        Dest::List(list) => render_list(ui, ctx, list),
+    }
+}
+
+fn set_tabs(ui: &App, names: &[&str]) {
+    let names: Vec<SharedString> = names.iter().map(|n| (*n).into()).collect();
+    ui.set_tabs(ModelRc::from(Rc::new(VecModel::from(names))));
+}
+
+fn render_page(ui: &App, ctx: &Ctx, page: &str) {
     ui.set_page(page.into());
-    let title = match page {
-        "home" => "Home",
-        "liked" => "Liked",
-        "recent" => "Recent",
-        "playlists" => "Playlists",
-        "search" => "Search",
-        "queue" => "Queue",
-        "stats" => "Your stats",
-        _ => "About",
+    let (title, view) = match page {
+        "home" => ("Home", ""),
+        "liked" => ("Liked", "tracks"),
+        "recent" => ("Recent", "tracks"),
+        "playlists" => ("Library", "lists"),
+        "search" => ("Search", "tracks"),
+        "queue" => ("Queue", "tracks"),
+        "stats" => ("Your stats", ""),
+        _ => ("About", ""),
     };
     ui.set_headline(title.into());
-    show_songs(ui, ctx, Vec::new());
-    ui.set_can_reorder(false);
-    ui.set_renaming(false);
+    ui.set_view(view.into());
+    set_tabs(
+        ui,
+        match page {
+            "search" => &["Songs", "Artists", "Albums", "Playlists"],
+            "playlists" => &["Playlists", "Albums", "Artists"],
+            _ => &[],
+        },
+    );
+    let tab = ui.get_tab();
     if page == "stats" {
         return show_stats_page(ui, ctx);
+    }
+    if page == "search" {
+        return run_search(ui, ctx);
     }
     // Fall through to Spotify's own queue only when this app did not start the music.
     if page == "queue" && ctx.queue.lock().unwrap().current().is_some() {
@@ -323,10 +435,14 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
     }
     if ctx.demo.load(Ordering::SeqCst) {
         match page {
-            "playlists" => show_lists(ui, ctx, demo::lists()),
-            "about" | "search" => {}
+            "playlists" => show_lists(ui, ctx, demo_lists(tab)),
+            "about" => {}
             "home" => show_shelves(ui, ctx, home::demo()),
-            _ => show_songs(ui, ctx, demo::songs()),
+            "liked" => {
+                let liked = ctx.demo_liked.lock().unwrap().clone();
+                set_list(ui, ctx, demo::songs().into_iter().filter(|s| liked.contains(&s.uri)).collect());
+            }
+            _ => set_list(ui, ctx, demo::songs()),
         }
         return;
     }
@@ -339,25 +455,15 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
         "liked" => load(
             ui,
             ctx,
-            |api| {
-                let mut all = Vec::new();
-                // ponytail: first 200 liked songs; page on scroll if that is not enough.
-                for offset in (0..200).step_by(50) {
-                    let v = api.get(&format!("/me/tracks?limit=50&offset={offset}"))?;
-                    all.extend(api::songs(&v["items"]));
-                    if v["next"].is_null() {
-                        break;
-                    }
-                }
-                Ok(all)
-            },
-            |ui, ctx, songs| show_songs(ui, ctx, songs),
+            // shortcut: stops at 2000 liked songs; page on scroll if that is not enough.
+            |api| Ok(api::songs(&Value::Array(api.all("/me/tracks?", 2000)?))),
+            set_list,
         ),
         "recent" => load(
             ui,
             ctx,
             |api| Ok(api::songs(&api.get("/me/player/recently-played?limit=50")?["items"])),
-            |ui, ctx, songs| show_songs(ui, ctx, songs),
+            set_list,
         ),
         "queue" => load(
             ui,
@@ -365,14 +471,256 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
             |api| Ok(api::songs(&api.get("/me/player/queue")?["queue"])),
             |ui, ctx, songs| show_songs(ui, ctx, songs),
         ),
-        "playlists" => load(
-            ui,
-            ctx,
-            |api| Ok(api::lists(&api.get("/me/playlists?limit=50")?["items"])),
-            |ui, ctx, lists| show_lists(ui, ctx, lists),
-        ),
+        "playlists" => load(ui, ctx, move |api| browse::library(api, tab), show_lists),
         _ => {}
     }
+}
+
+fn demo_lists(tab: i32) -> Vec<List> {
+    if tab == 0 {
+        return demo::lists();
+    }
+    let kind = if tab == 1 { Kind::Album } else { Kind::Artist };
+    let mut seen = std::collections::HashSet::new();
+    demo::songs()
+        .into_iter()
+        .filter_map(|s| {
+            let (id, name, info) = if tab == 1 { (s.album_id, s.album, s.artist) } else { (s.artist_id, s.artist, "Artist".into()) };
+            seen.insert(id.clone()).then(|| List { kind, id, name, info, art_url: s.art_url, ..Default::default() })
+        })
+        .collect()
+}
+
+fn run_search(ui: &App, ctx: &Ctx) {
+    let (needle, tab) = (ui.get_query().trim().to_lowercase(), ui.get_tab());
+    ui.set_view(if tab == 0 { "tracks" } else { "lists" }.into());
+    if needle.is_empty() {
+        return;
+    }
+    if ctx.demo.load(Ordering::SeqCst) {
+        let found = match tab {
+            0 => Found::Songs(browse::refine(&demo::songs(), &needle, 0)),
+            // Search tabs are artists, albums, playlists; the demo's are the other way round.
+            _ => Found::Lists(
+                demo_lists(3 - tab).into_iter().filter(|l| l.name.to_lowercase().contains(&needle)).collect(),
+            ),
+        };
+        return show_found(ui, ctx, found);
+    }
+    load(ui, ctx, move |api| browse::search(api, &needle, tab), show_found);
+}
+
+fn render_list(ui: &App, ctx: &Ctx, list: List) {
+    *ctx.open.lock().unwrap() = list.clone();
+    ui.set_page(list.kind.name().into());
+    ui.set_headline(list.name.as_str().into());
+    ui.set_view("tracks".into());
+    set_tabs(ui, if list.kind == Kind::Artist { &["Songs", "Albums"] } else { &[] });
+    let tab = ui.get_tab();
+    if tab == 1 {
+        ui.set_view("lists".into());
+    }
+    if ctx.demo.load(Ordering::SeqCst) {
+        let songs = demo::songs().into_iter();
+        let found = match list.kind {
+            Kind::Artist if tab == 1 => Found::Lists(
+                demo_lists(1).into_iter().filter(|l| l.info == list.name).collect(),
+            ),
+            Kind::Artist => Found::Songs(songs.filter(|s| s.artist_id == list.id).collect()),
+            _ => Found::Songs(songs.filter(|s| s.album == list.name).collect()),
+        };
+        show_found(ui, ctx, found);
+    } else {
+        match list.kind {
+            Kind::Playlist => load(
+                ui,
+                ctx,
+                move |api| {
+                    let me = api.get("/me")?["id"].as_str().unwrap_or_default().to_string();
+                    let items = api.all(&format!("/playlists/{}/items?", list.id), 2000)?;
+                    let total = items.len();
+                    Ok((me, total, api::songs(&Value::Array(items))))
+                },
+                |ui, ctx, (me, total, songs)| {
+                    let open = ctx.open.lock().unwrap().clone();
+                    ui.set_can_reorder(open.owner == me || open.collaborative);
+                    // Skipped items (podcasts, local files) would shift row numbers.
+                    ui.set_in_order(songs.len() == total);
+                    *ctx.me.lock().unwrap() = me;
+                    set_list(ui, ctx, songs);
+                },
+            ),
+            Kind::Album => load(
+                ui,
+                ctx,
+                move |api| browse::album(api, &list.id),
+                |ui, ctx, (full, songs)| {
+                    ui.set_headline(full.name.as_str().into());
+                    set_list(ui, ctx, songs);
+                },
+            ),
+            Kind::Artist => load(
+                ui,
+                ctx,
+                move |api| browse::artist(api, &list, tab),
+                |ui, ctx, (full, found)| {
+                    ui.set_headline(full.name.as_str().into());
+                    show_found(ui, ctx, found);
+                },
+            ),
+        }
+    }
+    check_saved(ui, ctx);
+}
+
+/// Fills in the Save / Follow button for an album or artist.
+fn check_saved(ui: &App, ctx: &Ctx) {
+    let open = ctx.open.lock().unwrap().clone();
+    if !browse::can_save(&open) {
+        return;
+    }
+    let uri = format!("spotify:{}:{}", open.kind.name(), open.id);
+    ui.set_can_save(true);
+    ui.set_saved(false);
+    if ctx.demo.load(Ordering::SeqCst) {
+        return ui.set_saved(ctx.demo_liked.lock().unwrap().contains(&uri));
+    }
+    let (ctx, weak) = (ctx.clone(), ui.as_weak());
+    std::thread::spawn(move || {
+        if let Ok(saved) = ctx.api.saved_in_library(&uri) {
+            on_ui(&weak, move |ui| {
+                if ctx.open.lock().unwrap().id == open.id {
+                    ui.set_saved(saved);
+                }
+            });
+        }
+    });
+}
+
+/// Adds or removes a URI from the library, then runs `done` with the new state.
+fn set_saved(ui: &App, ctx: &Ctx, uri: String, save: bool, done: impl FnOnce(&App) + Send + 'static) {
+    if ctx.demo.load(Ordering::SeqCst) {
+        let mut liked = ctx.demo_liked.lock().unwrap();
+        if save {
+            liked.insert(uri);
+        } else {
+            liked.remove(&uri);
+        }
+        drop(liked);
+        return done(ui);
+    }
+    let (ctx, weak) = (ctx.clone(), ui.as_weak());
+    std::thread::spawn(move || {
+        let result = ctx.api.set_in_library(&uri, save);
+        on_ui(&weak, move |ui| match result {
+            Ok(()) => done(&ui),
+            Err(e) => ui.invoke_toast(e.into()),
+        });
+    });
+}
+
+/// Asks whether a song is liked and hands the answer to `done`.
+fn check_liked(ui: &App, ctx: &Ctx, uri: String, done: impl FnOnce(&App, &str, bool) + Send + 'static) {
+    if ctx.demo.load(Ordering::SeqCst) {
+        let liked = ctx.demo_liked.lock().unwrap().contains(&uri);
+        return done(ui, &uri, liked);
+    }
+    let (ctx, weak) = (ctx.clone(), ui.as_weak());
+    std::thread::spawn(move || {
+        if let Ok(liked) = ctx.api.saved_in_library(&uri) {
+            on_ui(&weak, move |ui| done(&ui, &uri, liked));
+        }
+    });
+}
+
+fn toggle_like(ui: &App, ctx: &Ctx, uri: String) {
+    if uri.is_empty() {
+        return;
+    }
+    let ctx2 = ctx.clone();
+    check_liked(ui, ctx, uri, move |ui, uri, liked| {
+        let (save, song) = (!liked, uri.to_string());
+        set_saved(ui, &ctx2, song.clone(), save, move |ui| {
+            if ui.get_now().uri == song.as_str() {
+                ui.set_liked(save);
+            }
+            ui.invoke_toast(if save { "Added to Liked".into() } else { "Removed from Liked".into() });
+        });
+    });
+}
+
+fn save_session(ctx: &Ctx) {
+    if ctx.demo.load(Ordering::SeqCst) {
+        return;
+    }
+    let at_ms = position(&ctx.play.lock().unwrap());
+    let q = ctx.queue.lock().unwrap();
+    let (songs, at) = q.snapshot();
+    if !songs.is_empty() {
+        store::save_session(songs, at, at_ms);
+    }
+}
+
+/// Puts the last queue back, paused. The first press of play sends it to Spotify.
+fn restore_session(ui: &App, ctx: &Ctx) {
+    let Some((songs, at, ms)) = store::load_session() else { return };
+    let song = songs[at].clone();
+    ctx.queue.lock().unwrap().start(songs, at, false);
+    {
+        let mut p = ctx.play.lock().unwrap();
+        (p.position, p.duration, p.since, p.paused) = (ms, song.ms, Instant::now(), true);
+    }
+    *ctx.heard.lock().unwrap() = song.uri.clone();
+    ui.set_now(row(ctx, &song));
+    ctx.art.get(&song.art_url);
+    ctx.dirty.store(true, Ordering::SeqCst);
+    check_liked(ui, ctx, song.uri, |ui, uri, liked| {
+        if ui.get_now().uri == uri {
+            ui.set_liked(liked);
+        }
+    });
+}
+
+/// Everything that should happen once per new song.
+fn song_changed(ui: &App, ctx: &Ctx) {
+    let now = song_of(&ui.get_now());
+    if std::mem::replace(&mut *ctx.heard.lock().unwrap(), now.uri.clone()) == now.uri {
+        return;
+    }
+    ui.set_liked(false);
+    check_liked(ui, ctx, now.uri.clone(), |ui, uri, liked| {
+        if ui.get_now().uri == uri {
+            ui.set_liked(liked);
+        }
+    });
+    save_session(ctx);
+    let (ours, last, refill) = {
+        let q = ctx.queue.lock().unwrap();
+        let ours = q.current().is_some_and(|s| s.uri == now.uri || (s.title == now.title && s.artist == now.artist));
+        (ours, q.upcoming().is_empty(), ours && q.needs_refill())
+    };
+    if refill && !ctx.demo.load(Ordering::SeqCst) {
+        return queue_edited(ui, ctx);
+    }
+    if !(ours && last && ui.get_autoplay() && ui.get_repeat() == 0) || ctx.demo.load(Ordering::SeqCst) {
+        return;
+    }
+    let (ctx, weak) = (ctx.clone(), ui.as_weak());
+    std::thread::spawn(move || {
+        let found = browse::radio(&ctx.api, &now);
+        on_ui(&weak, move |ui| {
+            // Skipped on, or queued something, while this was loading.
+            if ui.get_now().uri != now.uri.as_str() || !ctx.queue.lock().unwrap().upcoming().is_empty() {
+                return;
+            }
+            if let Ok(songs) = found {
+                if ctx.queue.lock().unwrap().extend(songs) > 0 {
+                    queue_edited(&ui, &ctx);
+                    ui.invoke_toast("Keeping the music going".into());
+                }
+            }
+        });
+    });
 }
 
 fn enter(ui: &App, ctx: &Ctx) {
@@ -429,6 +777,8 @@ fn on_message(ui: &Weak<App>, ctx: &Ctx, msg: Value) {
                 ms: msg["duration"].as_u64().unwrap_or(0),
                 uri: text("uri"),
                 art_url: text("art"),
+                album_id: text("albumId"),
+                artist_id: text("artistId"),
             };
             let paused = msg["paused"].as_bool().unwrap_or(true);
             let repeat = msg["repeat"].as_i64();
@@ -452,6 +802,7 @@ fn on_message(ui: &Weak<App>, ctx: &Ctx, msg: Value) {
                 if let Some(repeat) = repeat {
                     ui.set_repeat(repeat as i32);
                 }
+                song_changed(&ui, &ctx);
             });
         }
         _ => {}
@@ -533,7 +884,8 @@ fn load_lyrics(ui: &App, ctx: &Ctx) {
 /// Remembers the player choices, and hands shuffle and repeat on.
 fn save_prefs(ui: &App) {
     store::save_prefs(serde_json::json!({
-        "volume": ui.get_volume(), "shuffle": ui.get_shuffle(), "repeat": ui.get_repeat(), "aura": ui.get_aura()
+        "volume": ui.get_volume(), "shuffle": ui.get_shuffle(), "repeat": ui.get_repeat(), "aura": ui.get_aura(),
+        "autoplay": ui.get_autoplay()
     }));
 }
 
@@ -553,7 +905,7 @@ fn play_from(ui: &App, ctx: &Ctx, songs: Vec<Song>, index: usize) {
 /// Gives Spotify the queue, starting its current song at `position_ms`.
 fn send_queue(ui: &App, ctx: &Ctx, position_ms: u64) {
     let (song, (uris, offset)) = {
-        let q = ctx.queue.lock().unwrap();
+        let mut q = ctx.queue.lock().unwrap();
         let Some(song) = q.current().cloned() else { return };
         (song, q.window())
     };
@@ -563,6 +915,7 @@ fn send_queue(ui: &App, ctx: &Ctx, position_ms: u64) {
         (p.position, p.duration, p.since, p.paused) = (position_ms, song.ms, Instant::now(), false);
         ui.set_now(row(ctx, &song));
         ui.set_playing(true);
+        song_changed(ui, ctx);
         return;
     }
     let device = ctx.play.lock().unwrap().device.clone();
@@ -626,39 +979,10 @@ fn edit_list(ui: &App, ctx: &Ctx, method: &'static str, path: String, body: Valu
             }
             let open = ctx.open.lock().unwrap().clone();
             if ui.get_page() == "playlist" && path.contains(&open.id) {
-                open_list(&ui, &ctx, open);
+                render(&ui, &ctx);
             }
         });
     });
-}
-
-fn open_list(ui: &App, ctx: &Ctx, list: List) {
-    ctx.generation.fetch_add(1, Ordering::SeqCst);
-    *ctx.open.lock().unwrap() = list.clone();
-    ui.set_renaming(false);
-    ui.set_can_reorder(false);
-    ui.set_page("playlist".into());
-    ui.set_headline(list.name.as_str().into());
-    ui.set_status("".into());
-    show_songs(ui, ctx, Vec::new());
-    if ctx.demo.load(Ordering::SeqCst) {
-        show_songs(ui, ctx, demo::songs().into_iter().filter(|s| s.album == list.name).collect());
-        return;
-    }
-    load(
-        ui,
-        ctx,
-        move |api| {
-            let me = api.get("/me")?["id"].as_str().unwrap_or_default().to_string();
-            Ok((me, api::songs(&api.get(&format!("/playlists/{}/items?limit=50", list.id))?["items"])))
-        },
-        |ui, ctx, (me, songs)| {
-            let open = ctx.open.lock().unwrap().clone();
-            ui.set_can_reorder(open.owner == me || open.collaborative);
-            *ctx.me.lock().unwrap() = me;
-            show_songs(ui, ctx, songs);
-        },
-    );
 }
 
 /// A windowed exe has no console, so failures are written to a file the user can send.
@@ -722,6 +1046,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         audio: Default::default(),
         generation: Default::default(),
         demo: Default::default(),
+        all: Default::default(),
+        here: Default::default(),
+        history: Default::default(),
+        heard: Default::default(),
+        demo_liked: Default::default(),
     });
 
     if let Err(e) = &server {
@@ -780,6 +1109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !ctx.demo.swap(false, Ordering::SeqCst) {
             run(&ctx, "player && player.disconnect()".into());
             store::forget();
+            store::forget_session();
             ctx.api.clear();
         }
         ctx.generation.fetch_add(1, Ordering::SeqCst);
@@ -792,7 +1122,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_progress(0.0);
         ui.set_elapsed(clock(0));
         *ctx.queue.lock().unwrap() = Default::default();
-        show_songs(&ui, &ctx, Vec::new());
+        *ctx.here.lock().unwrap() = None;
+        ctx.history.lock().unwrap().clear();
+        ctx.heard.lock().unwrap().clear();
+        ctx.demo_liked.lock().unwrap().clear();
+        ui.set_liked(false);
+        set_list(&ui, &ctx, Vec::new());
         show_lists(&ui, &ctx, Vec::new());
         show_shelves(&ui, &ctx, Vec::new());
         ui.set_status("".into());
@@ -835,32 +1170,137 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let debounce = Rc::new(Timer::default());
     on!(on_search, |ui, ctx, query| {
-        let (weak, ctx, query) = (ui.as_weak(), ctx.clone(), query.to_string());
+        ui.set_query(query);
+        let (weak, ctx) = (ui.as_weak(), ctx.clone());
         debounce.start(TimerMode::SingleShot, std::time::Duration::from_millis(280), move || {
             let Some(ui) = weak.upgrade() else { return };
-            let needle = query.trim().to_lowercase();
-            if ui.get_page() != "search" || needle.is_empty() {
-                return;
+            if ui.get_page() == "search" {
+                run_search(&ui, &ctx);
             }
-            if ctx.demo.load(Ordering::SeqCst) {
-                let found = demo::songs()
-                    .into_iter()
-                    .filter(|s| format!("{} {}", s.title, s.artist).to_lowercase().contains(&needle))
-                    .collect();
-                show_songs(&ui, &ctx, found);
-                return;
-            }
-            let q: String = url::form_urlencoded::byte_serialize(needle.as_bytes()).collect();
-            load(
-                &ui,
-                &ctx,
-                move |api| {
-                    Ok(api::songs(&api.get(&format!("/search?type=track&limit=10&q={q}"))?["tracks"]["items"]))
-                },
-                |ui, ctx, songs| show_songs(ui, ctx, songs),
-            );
         });
     });
+
+    on!(on_back, |ui, ctx| {
+        back(&ui, &ctx);
+    });
+    on!(on_tab_changed, |ui, ctx| {
+        render(&ui, &ctx);
+    });
+    on!(on_refine, |ui, ctx| {
+        refine(&ui, &ctx);
+    });
+    on!(on_play_all, |ui, ctx, shuffled| {
+        let songs = ctx.songs.lock().unwrap().clone();
+        if songs.is_empty() {
+            return;
+        }
+        let mut start = 0;
+        if shuffled {
+            let mut bytes = [0u8; 4];
+            let _ = getrandom::fill(&mut bytes);
+            start = u32::from_le_bytes(bytes) as usize % songs.len();
+        }
+        ui.set_shuffle(shuffled);
+        save_prefs(&ui);
+        play_from(&ui, &ctx, songs, start);
+    });
+    on!(on_toggle_saved, |ui, ctx| {
+        let open = ctx.open.lock().unwrap().clone();
+        let save = !ui.get_saved();
+        let uri = format!("spotify:{}:{}", open.kind.name(), open.id);
+        let ctx2 = ctx.clone();
+        set_saved(&ui, &ctx, uri, save, move |ui| {
+            if ctx2.open.lock().unwrap().id == open.id {
+                ui.set_saved(save);
+            }
+        });
+    });
+    on!(on_toggle_like, |ui, ctx, uri| {
+        toggle_like(&ui, &ctx, uri.to_string());
+    });
+    on!(on_go_artist, |ui, ctx, track| {
+        let name = track.artist.split(", ").next().unwrap_or_default().to_string();
+        ui.set_expanded(false);
+        open_list(&ui, &ctx, List { kind: Kind::Artist, id: track.artist_id.to_string(), name, ..Default::default() });
+    });
+    on!(on_go_album, |ui, ctx, track| {
+        ui.set_expanded(false);
+        let name = track.album.to_string();
+        open_list(&ui, &ctx, List { kind: Kind::Album, id: track.album_id.to_string(), name, ..Default::default() });
+    });
+
+    // Sleep timer: off, 15, 30, 60 minutes, end of this song.
+    let sleep = Rc::new(Timer::default());
+    let sleep_step = Rc::new(std::cell::Cell::new(0));
+    // The song to stop after, when the last option is chosen.
+    let stop_after = Rc::new(std::cell::RefCell::new(String::new()));
+    let pause = {
+        let (weak, ctx) = (ui.as_weak(), ctx.clone());
+        Rc::new(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ctx.demo.load(Ordering::SeqCst) {
+                let mut p = ctx.play.lock().unwrap();
+                p.position = position(&p);
+                p.paused = true;
+                ui.set_playing(false);
+            } else {
+                run(&ctx, "control('pause')".into());
+            }
+        })
+    };
+    {
+        let (sleep_step, stop_after) = (sleep_step.clone(), stop_after.clone());
+        on!(on_cycle_sleep, |ui, ctx| {
+            let step = (sleep_step.get() + 1) % 5;
+            sleep_step.set(step);
+            sleep.stop();
+            stop_after.borrow_mut().clear();
+            let note = match step {
+                1..=3 => {
+                    let minutes = [15, 30, 60][step - 1];
+                    let (pause, sleep_step) = (pause.clone(), sleep_step.clone());
+                    sleep.start(TimerMode::SingleShot, std::time::Duration::from_secs(minutes * 60), move || {
+                        sleep_step.set(0);
+                        pause();
+                    });
+                    format!("Sleeping in {minutes} minutes")
+                }
+                4 => {
+                    *stop_after.borrow_mut() = ui.get_now().uri.to_string();
+                    let (pause, ctx, sleep_step, stop_after, weak) =
+                        (pause.clone(), ctx.clone(), sleep_step.clone(), stop_after.clone(), ui.as_weak());
+                    let repeat = sleep.clone();
+                    sleep.start(TimerMode::Repeated, std::time::Duration::from_millis(200), move || {
+                        let Some(ui) = weak.upgrade() else { return };
+                        let left = {
+                            let p = ctx.play.lock().unwrap();
+                            p.duration.saturating_sub(position(&p))
+                        };
+                        if left < 700 || ui.get_now().uri != stop_after.borrow().as_str() {
+                            repeat.stop();
+                            sleep_step.set(0);
+                            pause();
+                        }
+                    });
+                    "Stopping after this song".into()
+                }
+                _ => "Sleep timer off".to_string(),
+            };
+            ui.invoke_toast(note.into());
+        });
+    }
+    {
+        let (weak, ctx) = (ui.as_weak(), ctx.clone());
+        ui.global::<Menu>().on_opened(move |track| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.global::<Menu>().set_liked(false);
+            check_liked(&ui, &ctx, track.uri.to_string(), |ui, uri, liked| {
+                if ui.global::<Menu>().get_track().uri == uri {
+                    ui.global::<Menu>().set_liked(liked);
+                }
+            });
+        });
+    }
 
     on!(on_play_index, |ui, ctx, index| {
         play_index(&ui, &ctx, index as usize);
@@ -891,14 +1331,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     on!(on_next, |ui, ctx| {
-        if ctx.demo.load(Ordering::SeqCst) {
+        if ctx.demo.load(Ordering::SeqCst) || (ctx.dirty.load(Ordering::SeqCst) && !ui.get_playing()) {
             step_demo(&ui, &ctx, 1);
         } else {
             run(&ctx, "control('next')".into());
         }
     });
     on!(on_prev, |ui, ctx| {
-        if ctx.demo.load(Ordering::SeqCst) {
+        if ctx.demo.load(Ordering::SeqCst) || (ctx.dirty.load(Ordering::SeqCst) && !ui.get_playing()) {
             step_demo(&ui, &ctx, -1);
         } else {
             run(&ctx, "control('prev')".into());
@@ -971,7 +1411,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if ctx.queue.lock().unwrap().move_upcoming(from as usize, to as usize) {
                 queue_edited(&ui, &ctx);
             }
-        } else if ui.get_page() == "playlist" {
+        } else if ui.get_page() == "playlist" && ui.get_in_order() && ui.get_filter().is_empty() && ui.get_sort() == 0 {
             let id = ctx.open.lock().unwrap().id.clone();
             let before = if to > from { to + 1 } else { to };
             let body = serde_json::json!({ "range_start": from, "insert_before": before });
@@ -1064,6 +1504,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_shuffle(prefs["shuffle"].as_bool().unwrap_or(false));
     ui.set_repeat(prefs["repeat"].as_i64().unwrap_or(0) as i32);
     ui.set_aura(prefs["aura"].as_bool().unwrap_or(true));
+    ui.set_autoplay(prefs["autoplay"].as_bool().unwrap_or(true));
     ui.set_grain(aura::grain());
     aura::listen();
 
@@ -1171,9 +1612,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ctx.api.restore(id, refresh);
         start_audio(ui.as_weak(), ctx.clone());
         enter(&ui, &ctx);
+        restore_session(&ui, &ctx);
     }
 
     ui.run()?;
+    save_session(&ctx);
     if !ctx.demo.load(Ordering::SeqCst) {
         ctx.stats.lock().unwrap().save();
     }
