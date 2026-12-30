@@ -35,7 +35,9 @@ fn todays_picks(mut lists: Vec<List>) -> Vec<List> {
 
 fn build(recent: Vec<Song>, played_ids: &[String], top: Vec<Song>, lists: Vec<List>) -> Vec<Shelf> {
     let played = played_ids.iter().filter_map(|id| lists.iter().find(|l| &l.id == id).cloned()).collect();
+    let made: Vec<List> = lists.iter().filter(|l| l.owner == api::MADE_BY_SPOTIFY).cloned().collect();
     let mut shelves = vec![
+        shelf_of_lists("Made for you", made),
         shelf_of_lists("Jump back in", played),
         shelf_of_songs("Recently played", api::unique(recent)),
         shelf_of_songs("On repeat this month", top),
@@ -52,12 +54,13 @@ pub fn fetch(api: &Api) -> Result<(Vec<Shelf>, Option<String>), String> {
     let lists = api.get("/me/playlists?limit=50");
     let problem = [&history, &top, &lists].into_iter().find_map(|r| r.as_ref().err().cloned());
     let history = history.unwrap_or_default();
-    let shelves = build(
-        api::songs(&history["items"]),
-        &api::recent_playlist_ids(&history["items"]),
-        api::songs(&top.unwrap_or_default()["items"]),
-        api::lists(&lists.unwrap_or_default()["items"]),
-    );
+    let played = api::recent_playlist_ids(&history["items"]);
+    let mut lists = api::lists(&lists.unwrap_or_default()["items"]);
+    // Mixes played lately but missing from the library listing. Spotify's own IDs start "37i9".
+    let missing: Vec<&String> =
+        played.iter().filter(|id| id.starts_with("37i9") && !lists.iter().any(|l| &l.id == *id)).take(8).collect();
+    lists.extend(missing.into_iter().filter_map(|id| api::embed_card(id)));
+    let shelves = build(api::songs(&history["items"]), &played, api::songs(&top.unwrap_or_default()["items"]), lists);
     match problem {
         Some(e) if shelves.is_empty() => Err(e),
         Some(_) => Ok((shelves, Some("Some rows are missing. Log out and connect again.".into()))),

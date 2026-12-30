@@ -16,6 +16,12 @@ user-library-modify user-follow-read user-follow-modify";
 const PLAYER_PAGE: &str = include_str!("player.html");
 
 #[derive(Clone, Default, Debug, PartialEq)]
+pub struct Artist {
+    pub name: String,
+    pub id: String,
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Song {
     pub title: String,
     pub artist: String,
@@ -25,6 +31,18 @@ pub struct Song {
     pub art_url: String,
     pub album_id: String,
     pub artist_id: String,
+    /// Every credited artist, so each name can open its own page.
+    pub artists: Vec<Artist>,
+}
+
+impl Song {
+    /// The credited artists; songs saved by older versions only know the first one's ID.
+    pub fn people(&self) -> Vec<Artist> {
+        if !self.artists.is_empty() {
+            return self.artists.clone();
+        }
+        vec![Artist { name: self.artist.clone(), id: self.artist_id.clone() }]
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -314,6 +332,42 @@ impl Api {
     }
 }
 
+impl Api {
+    /// Plays a playlist as Spotify orders it, for its own mixes whose tracks apps may not list.
+    pub fn play_context(&self, device: &str, uri: &str) -> Result<(), String> {
+        let path = format!("/me/player/play?device_id={device}");
+        self.send("PUT", &path, json!({ "context_uri": uri }))
+    }
+
+    /// Adds to Spotify's own queue, without touching what is playing.
+    pub fn add_to_spotify_queue(&self, device: &str, uri: &str) -> Result<(), String> {
+        let auth = format!("Bearer {}", self.token()?);
+        let res = agent()
+            .post(format!("https://api.spotify.com/v1/me/player/queue?uri={uri}&device_id={device}"))
+            .header("Authorization", &auth)
+            .send_empty()
+            .map_err(|e| e.to_string())?;
+        check(res.status().as_u16())
+    }
+}
+
+/// Name and cover of a public playlist, from Spotify's embed service. The Web API refuses
+/// to describe the mixes it makes for a listener; this still does.
+pub fn embed_card(id: &str) -> Option<List> {
+    let url = format!("https://open.spotify.com/oembed?url=https://open.spotify.com/playlist/{id}");
+    let v: Value = agent().get(url).call().ok()?.body_mut().read_json().ok()?;
+    Some(List {
+        owner: MADE_BY_SPOTIFY.into(),
+        id: id.into(),
+        name: v["title"].as_str()?.into(),
+        info: "Made by Spotify".into(),
+        art_url: v["thumbnail_url"].as_str().unwrap_or_default().into(),
+        ..Default::default()
+    })
+}
+
+pub const MADE_BY_SPOTIFY: &str = "spotify";
+
 fn check(status: u16) -> Result<(), String> {
     match status {
         200..=299 => Ok(()),
@@ -345,8 +399,12 @@ pub fn song(v: &Value) -> Option<Song> {
     if !uri.starts_with("spotify:track:") {
         return None;
     }
-    let artists: Vec<&str> =
-        v["artists"].as_array()?.iter().filter_map(|a| a["name"].as_str()).collect();
+    let people: Vec<Artist> = v["artists"]
+        .as_array()?
+        .iter()
+        .filter_map(|a| Some(Artist { name: a["name"].as_str()?.into(), id: a["id"].as_str().unwrap_or_default().into() }))
+        .collect();
+    let artists: Vec<&str> = people.iter().map(|a| a.name.as_str()).collect();
     Some(Song {
         title: v["name"].as_str().unwrap_or_default().into(),
         artist: artists.join(", "),
@@ -356,6 +414,7 @@ pub fn song(v: &Value) -> Option<Song> {
         art_url: smallest_useful(&v["album"]["images"]),
         album_id: v["album"]["id"].as_str().unwrap_or_default().into(),
         artist_id: v["artists"][0]["id"].as_str().unwrap_or_default().into(),
+        artists: people,
     })
 }
 

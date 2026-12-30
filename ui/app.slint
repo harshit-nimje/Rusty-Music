@@ -4,23 +4,27 @@ import "../assets/fonts/BricolageGrotesque_500Medium.ttf";
 import "../assets/fonts/Manrope_500Medium.ttf";
 import "../assets/fonts/Manrope_700Bold.ttf";
 
-export struct Track { title: string, artist: string, album: string, time: string, uri: string, ms: int, art-url: string, art: image, album-id: string, artist-id: string }
+export struct Person { name: string, id: string }
+export struct Glow { x: float, y: float, size: float, light: float, tint: color }
+export struct Track { artists: [Person], title: string, artist: string, album: string, time: string, uri: string, ms: int, art-url: string, art: image, album-id: string, artist-id: string }
 export struct Playlist { name: string, info: string, id: string, art-url: string, art: image }
 
-export struct LyricWord { text: string, start: int, end: int }
+export struct LyricWord { text: string, start: int, space: bool }
 export struct LyricRow { words: [LyricWord] }
-export struct LyricLine { start: int, top: int, height: int, rows: [LyricRow] }
-export struct Stat { name: string, sub: string, art-url: string, art: image, count: int, share: float }
+export struct LyricLine { start: int, row: int, rows: [LyricRow] }
+export struct Stat { id: string, name: string, sub: string, art-url: string, art: image, count: int, share: float }
 
-export struct Card { title: string, sub: string, uri: string, ms: int, artist: string, art-url: string, art: image, album-id: string, artist-id: string }
+export struct Card { album: string, artists: [Person], title: string, sub: string, uri: string, ms: int, artist: string, art-url: string, art: image, album-id: string, artist-id: string }
 export struct Shelf { title: string, cards: [Card] }
 
 export global T {
-    out property <color> bg: #0f0d0c;
-    out property <color> panel: #181513;
-    out property <color> line: #2a2522;
-    out property <color> ink: #f5efe6;
-    out property <color> dim: #93897f;
+    // A black and white cover turns the warm greys neutral too.
+    in-out property <bool> mono;
+    out property <color> bg: mono ? #0d0d0d : #0f0d0c;
+    out property <color> panel: mono ? #161616 : #181513;
+    out property <color> line: mono ? #272727 : #2a2522;
+    out property <color> ink: mono ? #efefef : #f5efe6;
+    out property <color> dim: mono ? #8b8b8b : #93897f;
     in-out property <color> hot: #ff5c35;
     out property <string> display: "Bricolage Grotesque";
     out property <string> body: "Manrope";
@@ -51,8 +55,21 @@ export global Menu {
     }
 }
 
-// A song row being dragged.
+// Where names lead. Set up from Rust.
+export global Nav {
+    callback artist(string, string);
+    callback album(string, string);
+    callback queue(Track);
+}
+
+// A song being dragged.
 export global Drag {
+    // Centre of the queue button, the drop target.
+    in-out property <length> queue-x;
+    in-out property <length> queue-y;
+    public pure function over-queue() -> bool {
+        return abs(self.x - self.queue-x) < 48px && abs(self.y - self.queue-y) < 48px;
+    }
     in-out property <bool> active;
     in-out property <Track> track;
     in-out property <int> from;
@@ -94,6 +111,32 @@ component Marquee inherits Rectangle {
     if root.over: Text {
         x: root.span - root.offset; width: probe.preferred-width; height: parent.height; vertical-alignment: center;
         text: root.text; color: root.tint; font-size: root.font-size; font-family: root.family; font-weight: root.weight;
+    }
+}
+
+// Text that opens a page.
+component Link inherits Text {
+    in property <color> tint: T.dim;
+    callback clicked;
+    color: ta.has-hover ? T.hot : tint; font-family: T.body; font-size: 13px; vertical-alignment: center;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Every credited artist, each with their own link.
+component Names inherits Rectangle {
+    in property <[Person]> people;
+    in property <length> font-size: 13px;
+    in property <color> tint: T.dim;
+    in property <bool> centered;
+    height: font-size * 1.5; clip: true; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+    HorizontalLayout {
+        x: root.centered ? max(0px, (root.width - self.width) / 2) : 0px; width: self.preferred-width; height: parent.height;
+        for person[i] in root.people: HorizontalLayout {
+            Link { text: person.name; font-size: root.font-size; tint: root.tint; clicked => { Nav.artist(person.id, person.name); } }
+            if i + 1 < root.people.length: Text {
+                text: ", "; color: root.tint; font-family: T.body; font-size: root.font-size; vertical-alignment: center;
+            }
+        }
     }
 }
 
@@ -199,31 +242,35 @@ component Bars inherits Rectangle {
     }
 }
 
-// One word: dim until it is sung, then the whole word lights in the accent.
-component SungWord inherits Display {
+// One word or syllable: dim until it is sung, then lit in the accent.
+component SungWord inherits Rectangle {
     in property <LyricWord> word;
     in property <int> now;
     in property <bool> active;
+    in property <length> size;
     property <bool> sung: active && now >= word.start;
-    text: word.text; font-size: 32px; overflow: clip;
-    color: sung ? T.hot : T.ink;
-    opacity: sung ? 1 : active ? 0.35 : 0.18;
-    animate color, opacity { duration: 140ms; easing: ease-out; }
+    width: label.preferred-width + (word.space ? size * 0.28 : 0px);
+    label := Display {
+        x: 0px; width: self.preferred-width; height: parent.height;
+        text: root.word.text; font-size: root.size; overflow: clip;
+        color: root.sung ? T.hot : T.ink;
+        opacity: root.sung ? 1 : root.active ? 0.35 : 0.2;
+        animate color, opacity { duration: 140ms; easing: ease-out; }
+    }
 }
 
-// Soft blobs of the accent colour that drift and swell on the beat, under film grain.
+// Soft patches of light that drift and breathe with the beat, under film grain.
 component Aura inherits Rectangle {
-    in property <float> phase;
-    in property <float> beat;
+    in property <[Glow]> glows;
     in property <image> grain;
     clip: true;
-    for blob[i] in [{ x: 0.15, y: 0.85, s: 0.9 }, { x: 0.85, y: 0.2, s: 0.75 }, { x: 0.6, y: 0.9, s: 0.6 }]: Rectangle {
-        width: root.width * blob.s * (1 + root.beat * 0.18); height: self.width;
-        x: root.width * (blob.x + 0.12 * sin((root.phase + i * 2.1) * 1rad)) - self.width / 2;
-        y: root.height * (blob.y + 0.14 * cos((root.phase * 0.8 + i * 1.7) * 1rad)) - self.height / 2;
-        opacity: 0.55 + root.beat * 0.45;
-        // The colour is gone by 68% so the square edge never shows.
-        background: @radial-gradient(circle, T.hot.with-alpha(0.34) 0%, T.hot.with-alpha(0.12) 34%, T.hot.with-alpha(0) 68%, T.hot.with-alpha(0) 100%);
+    for blob in root.glows: Rectangle {
+        width: root.width * blob.size; height: self.width;
+        x: root.width * blob.x - self.width / 2;
+        y: root.height * blob.y - self.height / 2;
+        opacity: blob.light;
+        // The colour is gone by 70% so the square edge never shows.
+        background: @radial-gradient(circle, blob.tint.with-alpha(0.26) 0%, blob.tint.with-alpha(0.11) 34%, blob.tint.with-alpha(0) 70%, blob.tint.with-alpha(0) 100%);
     }
     Image {
         width: 100%; height: 100%; source: root.grain;
@@ -254,34 +301,6 @@ component TrackRow inherits Rectangle {
         y: (parent.height - self.height) / 2;
         animate height { duration: 220ms; easing: ease-out; }
     }
-    HorizontalLayout {
-        padding-left: 16px; padding-right: 20px; spacing: 16px;
-        width: parent.width - 6px;
-        x: ta.has-hover ? 6px : 0px;
-        animate x { duration: 180ms; easing: ease-out; }
-        Rectangle {
-            width: 34px;
-            Display {
-                text: root.number; font-size: 18px; color: T.dim; visible: !root.current;
-            }
-            if root.current: Bars { moving: root.moving; x: 0px; }
-        }
-        VerticalLayout {
-            alignment: center; width: 44px;
-            Rectangle {
-                width: 44px; height: 44px; border-radius: 4px; background: T.line; clip: true;
-                Image { source: root.track.art; width: parent.width; height: parent.height; }
-            }
-        }
-        VerticalLayout {
-            alignment: center; spacing: 2px; horizontal-stretch: 3; min-width: 0px; preferred-width: 0px;
-            Marquee { text: root.track.title; font-size: 15px; weight: 700; tint: root.current ? T.hot : T.ink; }
-            Marquee { text: root.track.artist; tint: T.dim; font-size: 13px; }
-        }
-        Label { text: root.track.album; color: T.dim; horizontal-stretch: 2; min-width: 0px; preferred-width: 0px; }
-        Rectangle { width: 36px; }
-        Label { text: root.track.time; color: T.dim; width: 44px; horizontal-alignment: right; }
-    }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { if (!root.dragged) { root.play(); } }
@@ -293,7 +312,9 @@ component TrackRow inherits Rectangle {
                 }
             }
             if ((e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && Drag.active) {
-                if (e.kind == PointerEventKind.up) { root.dropped(); }
+                if (e.kind == PointerEventKind.up) {
+                    if (Drag.over-queue()) { Nav.queue(Drag.track); } else { root.dropped(); }
+                }
                 Drag.active = false;
             }
         }
@@ -307,6 +328,41 @@ component TrackRow inherits Rectangle {
                 Drag.y = self.absolute-position.y + self.mouse-y;
                 Drag.dy = self.mouse-y - self.pressed-y;
             }
+        }
+        HorizontalLayout {
+            padding-left: 16px; padding-right: 20px; spacing: 16px;
+            width: parent.width - 6px;
+            x: ta.has-hover ? 6px : 0px;
+            animate x { duration: 180ms; easing: ease-out; }
+            Rectangle {
+                width: 34px;
+                Display {
+                    text: root.number; font-size: 18px; color: T.dim; visible: !root.current;
+                }
+                if root.current: Bars { moving: root.moving; x: 0px; }
+            }
+            VerticalLayout {
+                alignment: center; width: 44px;
+                Rectangle {
+                    width: 44px; height: 44px; border-radius: 4px; background: T.line; clip: true;
+                    Image { source: root.track.art; width: parent.width; height: parent.height; }
+                }
+            }
+            VerticalLayout {
+                alignment: center; spacing: 2px; horizontal-stretch: 3; min-width: 0px; preferred-width: 0px;
+                Marquee { text: root.track.title; font-size: 15px; weight: 700; tint: root.current ? T.hot : T.ink; }
+                Names { people: root.track.artists; }
+            }
+            Rectangle {
+                horizontal-stretch: 2; min-width: 0px; preferred-width: 0px; clip: true;
+                Link {
+                    x: 0px; width: min(parent.width, self.preferred-width); height: parent.height; overflow: elide;
+                    text: root.track.album; font-size: 14px;
+                    clicked => { Nav.album(root.track.album-id, root.track.album); }
+                }
+            }
+            Rectangle { width: 36px; }
+            Label { text: root.track.time; color: T.dim; width: 44px; horizontal-alignment: right; }
         }
     }
     more := TouchArea {
@@ -325,28 +381,50 @@ component CardView inherits Rectangle {
     in property <Card> card;
     callback open;
     callback need-art;
+    property <bool> dragged;
     width: 176px; height: 236px;
-    init => { root.need-art(); }
-    Rectangle {
-        y: ta.pressed ? 6px : ta.has-hover ? 0px : 8px;
-        width: parent.width; height: parent.height - 8px;
-        animate y { duration: 220ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-        Rectangle {
-            x: 0px; y: 0px; width: 176px; height: 176px; border-radius: 8px; background: T.panel; clip: true;
-            Image { source: root.card.art; width: parent.width; height: parent.height; }
-        }
-        Marquee { x: 0px; y: 184px; width: parent.width; height: 22px; text: root.card.title; weight: 700; tint: ta.has-hover ? T.hot : T.ink; }
-        Marquee { x: 0px; y: 206px; width: parent.width; height: 18px; text: root.card.sub; tint: T.dim; font-size: 12px; }
+    pure function track() -> Track {
+        return { title: card.title, artist: card.artist, artists: card.artists, uri: card.uri, ms: card.ms,
+            art-url: card.art-url, art: card.art, album: card.album, album-id: card.album-id, artist-id: card.artist-id };
     }
+    init => { root.need-art(); }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.open(); }
+        clicked => { if (!root.dragged) { root.open(); } }
         pointer-event(e) => {
-            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.card.uri != "") {
-                Menu.show({ title: root.card.title, artist: root.card.artist, uri: root.card.uri, ms: root.card.ms,
-                        art-url: root.card.art-url, art: root.card.art, album-id: root.card.album-id, artist-id: root.card.artist-id },
-                    self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, -1);
+            if (e.kind == PointerEventKind.down) {
+                root.dragged = false;
+                if (e.button == PointerEventButton.right && root.card.uri != "") {
+                    Menu.show(root.track(), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, -1);
+                }
             }
+            if ((e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && Drag.active) {
+                if (e.kind == PointerEventKind.up && Drag.over-queue()) { Nav.queue(Drag.track); }
+                Drag.active = false;
+            }
+        }
+        moved => {
+            // Only songs can be queued.
+            if (root.card.uri != "" && self.pressed && (abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px)) {
+                root.dragged = true;
+                Drag.track = root.track(); Drag.from = -1; Drag.active = true;
+            }
+            if (Drag.active) {
+                Drag.x = self.absolute-position.x + self.mouse-x;
+                Drag.y = self.absolute-position.y + self.mouse-y;
+            }
+        }
+        Rectangle {
+            x: 0px; y: ta.pressed ? 6px : ta.has-hover ? 0px : 8px;
+            width: parent.width; height: parent.height - 8px;
+            animate y { duration: 220ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            Rectangle {
+                x: 0px; y: 0px; width: 176px; height: 176px; border-radius: 8px; background: T.panel; clip: true;
+                Image { source: root.card.art; width: parent.width; height: parent.height; }
+            }
+            Marquee { x: 0px; y: 184px; width: parent.width; height: 22px; text: root.card.title; weight: 700; tint: ta.has-hover ? T.hot : T.ink; }
+            if root.card.uri != "": Names { x: 0px; y: 206px; width: parent.width; font-size: 12px; people: root.card.artists; }
+            if root.card.uri == "": Marquee { x: 0px; y: 206px; width: parent.width; height: 18px; text: root.card.sub; tint: T.dim; font-size: 12px; }
         }
     }
 }
@@ -403,6 +481,7 @@ component MenuItem inherits Rectangle {
 component Ranking inherits VerticalLayout {
     in property <string> title;
     in property <[Stat]> items;
+    in property <bool> artists;
     alignment: start; spacing: 8px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
     Display { text: root.title; font-size: 24px; }
     for item[i] in root.items: HorizontalLayout {
@@ -412,8 +491,15 @@ component Ranking inherits VerticalLayout {
             Image { source: item.art; width: parent.width; height: parent.height; } }
         VerticalLayout {
             alignment: center; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-            Marquee { text: item.name; weight: 700; }
-            if item.sub != "": Marquee { text: item.sub; tint: T.dim; font-size: 12px; }
+            if !root.artists: Marquee { text: item.name; weight: 700; }
+            if root.artists: HorizontalLayout {
+                alignment: start;
+                Link { text: item.name; tint: T.ink; font-weight: 700; font-size: 14px; clicked => { Nav.artist(item.id, item.name); } }
+            }
+            if item.sub != "": HorizontalLayout {
+                alignment: start;
+                Link { text: item.sub; font-size: 12px; clicked => { Nav.artist(item.id, item.sub); } }
+            }
         }
     }
 }
@@ -422,6 +508,7 @@ component Ranking inherits VerticalLayout {
 component BarRanking inherits VerticalLayout {
     in property <string> title;
     in property <[Stat]> items;
+    in property <bool> artists;
     alignment: start; spacing: 10px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
     Display { text: root.title; font-size: 24px; }
     if root.items.length == 0: Label { text: "Listen for 30 seconds to start this list."; color: T.dim; }
@@ -429,7 +516,11 @@ component BarRanking inherits VerticalLayout {
         height: 44px;
         property <float> grown: 0;
         init => { self.grown = 1; }
-        Label { y: 0px; x: 0px; height: 24px; width: parent.width - 48px; text: item.name; }
+        if !root.artists: Label { y: 0px; x: 0px; height: 24px; width: parent.width - 48px; text: item.name; }
+        if root.artists: Link {
+            y: 0px; x: 0px; height: 24px; width: min(parent.width - 48px, self.preferred-width); overflow: elide;
+            text: item.name; tint: T.ink; font-size: 14px; clicked => { Nav.artist("", item.name); }
+        }
         Label { y: 0px; x: parent.width - 40px; width: 40px; height: 24px; text: item.count; color: T.dim; horizontal-alignment: right; }
         Rectangle {
             x: 0px; y: 30px; height: 6px; border-radius: 3px; background: T.hot;
@@ -525,6 +616,10 @@ export component App inherits Window {
     in-out property <image> grain;
     in-out property <float> aura-phase;
     in-out property <float> aura-beat;
+    in-out property <[Glow]> glows;
+    in-out property <string> artist-art-url;
+    in-out property <image> artist-art;
+    in-out property <string> artist-info;
     callback mode-changed;
     // "tracks", "lists" or "" for pages that draw themselves.
     in-out property <string> view;
@@ -545,11 +640,13 @@ export component App inherits Window {
     callback play-all(bool);
     callback toggle-saved;
     callback toggle-like(string);
-    callback go-artist(Track);
-    callback go-album(Track);
     callback cycle-sleep;
     in-out property <string> lyrics-plain;
-    in-out property <int> lyric-top;
+    in-out property <int> lyric-row;
+    // Lyrics grow with the window; Rust wraps lines to the columns that fit.
+    out property <length> lyric-width: max(200px, self.width - 136px - min(self.width * 0.34, self.height - 360px));
+    out property <length> lyric-size: clamp(min(self.lyric-width / 19, self.height / 17), 30px, 76px);
+    out property <int> lyric-cols: floor(self.lyric-width / (self.lyric-size * 0.56));
     in-out property <string> stat-liked;
     in-out property <string> stat-lists;
     in-out property <int> stat-range: 0;
@@ -604,7 +701,7 @@ export component App inherits Window {
     property <image> ic-down: @image-url("../assets/icons/down.svg");
 
     forward-focus: keys;
-    if root.aura && root.signed-in: Aura { width: 100%; height: 100%; phase: root.aura-phase; beat: root.aura-beat; grain: root.grain; }
+    if root.aura && root.signed-in: Aura { width: 100%; height: 100%; glows: root.glows; grain: root.grain; }
     keys := FocusScope {
         key-pressed(e) => {
             if (!root.signed-in) { return reject; }
@@ -700,14 +797,14 @@ export component App inherits Window {
                     padding-left: 40px; padding-right: 28px; spacing: 12px;
 
                     HorizontalLayout {
-                        height: root.page == "home" ? 56px : 92px; spacing: 20px;
+                        height: root.page == "home" ? 56px : root.page == "artist" ? 44px : 92px; spacing: 20px;
                         if root.can-back: VerticalLayout {
                             alignment: center;
                             RoundButton { icon: @image-url("../assets/icons/left.svg"); clicked => { root.back(); keys.focus(); } }
                         }
                         if !root.renaming: HorizontalLayout {
                             spacing: 12px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; alignment: start;
-                            Display { text: root.headline; font-size: root.page == "home" ? 40px : 56px; max-width: root.width - 320px; }
+                            if root.page != "artist": Display { text: root.headline; font-size: root.page == "home" ? 40px : 56px; max-width: root.width - 320px; }
                             if root.page == "playlist" && root.can-reorder: VerticalLayout {
                                 alignment: center;
                                 RoundButton { icon: @image-url("../assets/icons/edit.svg"); clicked => { root.renaming = true; } }
@@ -722,7 +819,7 @@ export component App inherits Window {
                             }
                         }
                         VerticalLayout {
-                            alignment: end; padding-bottom: root.page == "home" ? 8px : 20px;
+                            alignment: end; padding-bottom: root.page == "home" || root.page == "artist" ? 8px : 20px;
                             Label { text: root.busy ? "Loading…" : root.status; color: T.dim; horizontal-alignment: right; }
                         }
                     }
@@ -744,7 +841,7 @@ export component App inherits Window {
                         Pill { text: "Shuffle"; height: 40px; clicked => { root.play-all(true); keys.focus(); } }
                         if root.can-save: Pill {
                             height: 40px;
-                            text: root.page == "artist" ? (root.saved ? "Following" : "Follow") : (root.saved ? "Saved" : "Save");
+                            text: root.saved ? "Saved" : "Save";
                             clicked => { root.toggle-saved(); keys.focus(); }
                         }
                         Pill {
@@ -765,9 +862,7 @@ export component App inherits Window {
                             need-art => { root.need-art(i); }
                             play => { root.play-index(i); keys.focus(); }
                             dropped => {
-                                if (abs(Drag.x - queue-button.absolute-position.x - 20px) < 48px && abs(Drag.y - queue-button.absolute-position.y - 20px) < 48px) {
-                                    root.queue-track(Drag.track, false);
-                                } else if (root.can-reorder && root.in-order && root.filter == "" && root.sort == 0 && Drag.y < root.height - 108px) {
+                                if (root.can-reorder && root.in-order && root.filter == "" && root.sort == 0 && Drag.y < root.height - 108px) {
                                     root.move-row(i, i + round(Drag.dy / 64px));
                                 }
                             }
@@ -801,7 +896,7 @@ export component App inherits Window {
                             if root.stat-source == 0: HorizontalLayout {
                                 spacing: 48px;
                                 Ranking { title: "Top songs"; items: root.top-songs; }
-                                Ranking { title: "Top artists"; items: root.top-artists; }
+                                Ranking { title: "Top artists"; items: root.top-artists; artists: true; }
                             }
                             if root.stat-source == 1: VerticalLayout {
                                 alignment: start; spacing: 28px;
@@ -815,13 +910,53 @@ export component App inherits Window {
                                 HorizontalLayout {
                                     spacing: 48px;
                                     BarRanking { title: "Top songs"; items: root.top-songs; }
-                                    BarRanking { title: "Top artists"; items: root.top-artists; }
+                                    BarRanking { title: "Top artists"; items: root.top-artists; artists: true; }
                                 }
                                 Label { text: "Counted from what you play in Rusty Music."; color: T.dim; font-size: 12px; }
                             }
                         }
                     }
+                    if root.view == "artist": Flickable {
+                        interactive: false;
+                        content-height: artist-column.preferred-height;
+                        artist-column := VerticalLayout {
+                            width: parent.width; alignment: start; spacing: 20px; padding-bottom: 24px;
+                            HorizontalLayout {
+                                height: 208px; spacing: 28px;
+                                Rectangle {
+                                    width: 208px; border-radius: 104px; background: T.panel; clip: true;
+                                    Image { source: root.artist-art; width: parent.width; height: parent.height; image-fit: cover; }
+                                }
+                                VerticalLayout {
+                                    alignment: end; spacing: 10px; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                    Display { text: root.headline; font-size: clamp(root.width / 18, 48px, 96px); }
+                                    Label { text: root.artist-info; color: T.dim; }
+                                    HorizontalLayout {
+                                        alignment: start; spacing: 8px; height: 44px;
+                                        Pill { text: "Play"; primary: true; clicked => { root.play-all(false); keys.focus(); } }
+                                        Pill { text: "Shuffle"; clicked => { root.play-all(true); keys.focus(); } }
+                                        if root.can-save: Pill { text: root.saved ? "Following" : "Follow"; clicked => { root.toggle-saved(); keys.focus(); } }
+                                    }
+                                }
+                            }
+                            if root.tracks.length > 0: Display { text: "Songs"; font-size: 26px; height: 40px; }
+                            VerticalLayout {
+                                for track[i] in root.tracks: TrackRow {
+                                    track: track; number: i + 1;
+                                    current: track.uri == root.now.uri; moving: root.playing;
+                                    need-art => { root.need-art(i); }
+                                    play => { root.play-index(i); keys.focus(); }
+                                }
+                            }
+                            for shelf[s] in root.shelves: Carousel {
+                                shelf: shelf;
+                                open(i) => { root.open-card(s, i); keys.focus(); }
+                                need-art(i) => { root.need-card-art(s, i); }
+                            }
+                        }
+                    }
                     if root.page == "home": Flickable {
+                        interactive: false;
                         content-height: shelves-column.preferred-height;
                         shelves-column := VerticalLayout {
                             width: parent.width; alignment: start; spacing: 20px; padding-bottom: 24px;
@@ -859,7 +994,7 @@ export component App inherits Window {
                     if root.page == "about": VerticalLayout {
                         alignment: start; spacing: 14px;
                         Label { text: "Rusty Music is an unofficial hobby client. Music, artwork and data come from Spotify."; }
-                        Label { text: "Lyrics by LRCLIB."; color: T.dim; }
+                        Label { text: "Lyrics by AMLL TTML Database and LRCLIB."; color: T.dim; }
                         Label { text: "Space play/pause   ·   Ctrl+K search   ·   Esc close   ·   Alt+← back"; color: T.dim; }
                         Label { text: "Ctrl+←/→ previous/next   ·   ←/→ seek 5 s   ·   Ctrl+↑/↓ volume   ·   M mute"; color: T.dim; }
                         Label { text: "Ctrl+L like   ·   Ctrl+S shuffle   ·   Ctrl+R repeat"; color: T.dim; }
@@ -884,7 +1019,17 @@ export component App inherits Window {
                             Rectangle {
                                 width: 68px; height: 68px; border-radius: 4px; background: T.line; clip: true;
                                 Image { source: root.now.art; width: parent.width; height: parent.height; }
-                                TouchArea {
+                                // An arrow on hover says the cover opens the full screen view.
+                                Rectangle {
+                                    background: #00000099; opacity: opener.has-hover ? 1 : 0;
+                                    animate opacity { duration: 160ms; }
+                                    Icon {
+                                        source: @image-url("../assets/icons/up.svg"); width: 30px; height: 30px; colorize: #ffffff;
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2 + (opener.has-hover ? 0px : 8px);
+                                        animate y { duration: 200ms; easing: ease-out; }
+                                    }
+                                }
+                                opener := TouchArea {
                                     mouse-cursor: pointer; clicked => { root.expanded = true; keys.focus(); }
                                     pointer-event(e) => {
                                         if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.now.uri != "") {
@@ -896,8 +1041,15 @@ export component App inherits Window {
                         }
                         VerticalLayout {
                             alignment: center; spacing: 3px; min-width: 0px; horizontal-stretch: 1;
-                            Marquee { text: root.now.title == "" ? "Nothing playing" : root.now.title; font-size: 18px; family: T.display; weight: 800; }
-                            Marquee { text: root.now.artist; tint: T.dim; font-size: 13px; }
+                            Rectangle {
+                                height: 27px;
+                                Marquee { x: 0px; width: parent.width; text: root.now.title == "" ? "Nothing playing" : root.now.title; font-size: 18px; family: T.display; weight: 800; }
+                                TouchArea {
+                                    mouse-cursor: root.now.album-id == "" ? default : pointer;
+                                    clicked => { Nav.album(root.now.album-id, root.now.album); keys.focus(); }
+                                }
+                            }
+                            Names { people: root.now.artists; }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -931,7 +1083,15 @@ export component App inherits Window {
                     }
                     VerticalLayout {
                         alignment: center;
-                        queue-button := RoundButton { icon: @image-url("../assets/icons/queue.svg"); on: root.page == "queue" || Drag.active; size: Drag.active ? 48px : 40px; clicked => { root.open-page("queue"); keys.focus(); } }
+                        queue-button := RoundButton {
+                            icon: @image-url("../assets/icons/queue.svg"); on: root.page == "queue" || Drag.active; size: Drag.active ? 48px : 40px;
+                            property <length> centre-x: self.absolute-position.x + self.width / 2;
+                            property <length> centre-y: self.absolute-position.y + self.height / 2;
+                            changed centre-x => { Drag.queue-x = self.centre-x; }
+                            changed centre-y => { Drag.queue-y = self.centre-y; }
+                            init => { Drag.queue-x = self.centre-x; Drag.queue-y = self.centre-y; }
+                            clicked => { root.open-page("queue"); keys.focus(); }
+                        }
                     }
                     HorizontalLayout {
                         width: 130px; spacing: 6px;
@@ -962,7 +1122,7 @@ export component App inherits Window {
             property <length> side: split ? min(self.width * 0.34, self.height - 360px) : min(self.width * 0.5, self.height - 390px);
             property <length> cover-y: split ? 32px : max(56px, (self.height - self.side - 280px) / 2);
             TouchArea { }
-            if root.aura && root.expanded: Aura { width: 100%; height: 100%; phase: root.aura-phase; beat: root.aura-beat; grain: root.grain; }
+            if root.aura && root.expanded: Aura { width: 100%; height: 100%; glows: root.glows; grain: root.grain; }
             Rectangle {
                 x: parent.split ? 56px : (parent.width - self.width) / 2; y: parent.cover-y;
                 width: parent.side * (root.playing ? 1 : 0.95); height: self.width;
@@ -978,8 +1138,7 @@ export component App inherits Window {
                 height: 250px; alignment: start; spacing: 6px;
                 animate x, y, width { duration: 420ms; easing: cubic-bezier(0.2, 0.85, 0.2, 1); }
                 Marquee { text: root.now.title; font-size: sheet.split ? 26px : 36px; family: T.display; weight: 800; centered: !sheet.split; }
-                Marquee { text: root.now.artist; font-size: 18px; tint: T.hot; centered: !sheet.split; }
-                Marquee { text: root.now.album; tint: T.dim; centered: !sheet.split; }
+                Names { people: root.now.artists; font-size: 18px; tint: T.hot; centered: !sheet.split; }
                 Wave { height: 48px; value: root.progress; phase: root.aura-phase; beat: root.aura-beat; seed: root.now.ms; picked(v) => { root.seek(v); } }
                 HorizontalLayout {
                     height: 16px;
@@ -1005,16 +1164,31 @@ export component App inherits Window {
                 width: parent.width - 104px - parent.side - 32px; height: parent.height - 80px;
                 opacity: self.shown; clip: true;
                 animate shown { duration: 480ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-                for line[i] in root.lyrics: Rectangle {
-                    x: 0px; width: parent.width; height: line.height * 1px;
-                    y: parent.height * 0.3 + (line.top - root.lyric-top) * 1px;
-                    visible: abs(i - root.lyric-line) < 9;
+                for line[i] in root.lyrics: lyric := Rectangle {
+                    property <length> row-height: root.lyric-size * 1.3;
+                    property <length> gap: root.lyric-size * 0.75;
+                    // Enough lines either side to fill a tall window.
+                    property <bool> near: abs(i - root.lyric-line) < 14;
+                    x: 0px; width: parent.width; height: line.rows.length * self.row-height;
+                    y: parent.height * 0.3 + (line.row - root.lyric-row) * self.row-height + (i - max(0, root.lyric-line)) * self.gap;
+                    visible: self.near;
                     animate y { duration: 520ms; easing: cubic-bezier(0.25, 0.9, 0.2, 1); }
-                    if abs(i - root.lyric-line) < 9: VerticalLayout {
+                    Rectangle {
+                        x: -12px; y: -6px; width: parent.width; height: parent.height + 12px; border-radius: 14px;
+                        background: T.ink.with-alpha(jump.has-hover ? 0.07 : 0);
+                    }
+                    jump := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.now.ms > 0) { root.seek(clamp(line.start / root.now.ms, 0, 1)); }
+                            keys.focus();
+                        }
+                    }
+                    if self.near: VerticalLayout {
                         alignment: start;
                         for row in line.rows: HorizontalLayout {
-                            height: 42px; alignment: start; spacing: 9px;
-                            for word in row.words: SungWord { word: word; active: i == root.lyric-line; now: root.position-ms; }
+                            alignment: start;
+                            for word in row.words: SungWord { height: lyric.row-height; word: word; active: i == root.lyric-line; now: root.position-ms; size: root.lyric-size; }
                         }
                     }
                 }
@@ -1022,7 +1196,7 @@ export component App inherits Window {
                     content-height: plain.preferred-height;
                     plain := Text {
                         width: parent.width; text: root.lyrics-plain; wrap: word-wrap;
-                        color: T.ink; font-family: T.display; font-size: 24px;
+                        color: T.ink; font-family: T.display; font-size: root.lyric-size * 0.7;
                     }
                 }
                 if root.lyrics.length == 0 && root.lyrics-plain == "": Label {
@@ -1083,8 +1257,8 @@ export component App inherits Window {
                     MenuItem { icon: @image-url("../assets/icons/queue.svg"); text: "Add to queue"; clicked => { root.queue-track(Menu.track, false); Menu.open = false; keys.focus(); } }
                     MenuItem { icon: @image-url("../assets/icons/heart.svg"); text: Menu.liked ? "Remove from Liked" : "Add to Liked"; clicked => { root.toggle-like(Menu.track.uri); Menu.open = false; keys.focus(); } }
                     MenuItem { icon: @image-url("../assets/icons/playlists.svg"); text: "Add to playlist  ›"; clicked => { root.load-my-lists(); Menu.level = 1; } }
-                    if Menu.track.artist-id != "": MenuItem { icon: @image-url("../assets/icons/search.svg"); text: "Go to artist"; clicked => { root.go-artist(Menu.track); Menu.open = false; keys.focus(); } }
-                    if Menu.track.album-id != "": MenuItem { icon: @image-url("../assets/icons/right.svg"); text: "Go to album"; clicked => { root.go-album(Menu.track); Menu.open = false; keys.focus(); } }
+                    if Menu.track.artist-id != "": MenuItem { icon: @image-url("../assets/icons/search.svg"); text: "Go to artist"; clicked => { Nav.artist(Menu.track.artist-id, Menu.track.artists.length > 0 ? Menu.track.artists[0].name : Menu.track.artist); Menu.open = false; keys.focus(); } }
+                    if Menu.track.album-id != "": MenuItem { icon: @image-url("../assets/icons/right.svg"); text: "Go to album"; clicked => { root.expanded = false; Nav.album(Menu.track.album-id, Menu.track.album); Menu.open = false; keys.focus(); } }
                     if Menu.row >= 0 && root.can-reorder && (root.page == "queue" || root.page == "playlist"): MenuItem {
                         icon: @image-url("../assets/icons/remove.svg");
                         text: root.page == "queue" ? "Remove from queue" : "Remove from playlist";

@@ -35,24 +35,46 @@ fn by_artist(api: &Api, name: &str, id: &str, pages: usize) -> Result<Vec<Song>,
     Ok(songs.into_iter().filter(|s| id.is_empty() || s.artist_id == id).collect())
 }
 
-pub fn artist(api: &Api, list: &List, tab: i32) -> Result<(List, Found), String> {
-    let info = api.get(&format!("/artists/{}", list.id))?;
-    let full = api::artists(std::slice::from_ref(&info)).pop().ok_or("Artist not found.")?;
-    let found = if tab == 1 {
-        // This endpoint allows 10 a page.
+/// Everything an artist page shows, asked for when it opens and kept nowhere.
+pub struct Profile {
+    pub artist: List,
+    pub genres: Vec<String>,
+    pub songs: Vec<Song>,
+    /// Albums, singles and features.
+    pub releases: [Vec<List>; 3],
+}
+
+pub const RELEASES: [(&str, &str); 3] = [("Albums", "album"), ("Singles and EPs", "single"), ("Appears on", "appears_on")];
+
+pub fn genres(info: &Value) -> Vec<String> {
+    info["genres"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect()
+}
+
+/// `list.id` may be empty when only the name is known (the local stats page).
+pub fn artist(api: &Api, list: &List) -> Result<Profile, String> {
+    let id = if list.id.is_empty() {
+        let found = api.search("artist", &list.name, 1)?;
+        found.first().and_then(|a| a["id"].as_str()).ok_or("Artist not found.")?.to_string()
+    } else {
+        list.id.clone()
+    };
+    let info = api.get(&format!("/artists/{id}"))?;
+    let artist = api::artists(std::slice::from_ref(&info)).pop().ok_or("Artist not found.")?;
+    let songs = by_artist(api, &artist.name, &artist.id, 2)?;
+    // One group failing should not blank the page.
+    let releases = RELEASES.map(|(_, group)| {
         let mut all = Vec::new();
-        for offset in (0..50).step_by(10) {
-            let v = api.get(&format!("/artists/{}/albums?include_groups=album,single&limit=10&offset={offset}", list.id))?;
+        // This endpoint allows 10 a page.
+        for offset in [0, 10] {
+            let Ok(v) = api.get(&format!("/artists/{id}/albums?include_groups={group}&limit=10&offset={offset}")) else { break };
             all.extend(v["items"].as_array().cloned().unwrap_or_default());
             if v["next"].is_null() {
                 break;
             }
         }
-        Found::Lists(api::albums(&all))
-    } else {
-        Found::Songs(by_artist(api, &full.name, &full.id, 2)?)
-    };
-    Ok((full, found))
+        api::albums(&all)
+    });
+    Ok(Profile { genres: genres(&info), artist, songs, releases })
 }
 
 pub fn album(api: &Api, id: &str) -> Result<(List, Vec<Song>), String> {

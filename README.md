@@ -21,13 +21,25 @@ Unzip and run `RustyMusic.exe`. There is no installer.
 
 ### Lyrics
 
-Fetched live from [LRCLIB](https://lrclib.net) and cached. Your own `Artist - Title.lrc` file in
-`%LOCALAPPDATA%\Rusty Music\lyrics` takes priority.
+Looked up in this order, then cached:
 
-The background aura takes its colour from the cover and pulses with your PC's sound output (all apps, processed
-locally, never saved). Turn it off on the About page.
+1. Your own `Artist - Title.lrc` file in `%LOCALAPPDATA%\Rusty Music\lyrics`.
+2. [AMLL TTML Database](https://github.com/amll-dev/amll-ttml-db) (CC0): hand-timed words, matched by Spotify track ID.
+3. [LRCLIB](https://lrclib.net): word-timed where someone has made it, otherwise line-timed.
 
-Drag a song onto the queue button to add it; drag rows to reorder the queue or your own playlists.
+Word times are never estimated. A line without them lights up as a whole, and many songs have only line timing.
+Click a line to jump there.
+
+The background aura takes its colour from the cover (black and white covers turn the theme monochrome), moves
+according to the artist's genre and keeps time with your PC's sound output (all apps, processed locally, never
+saved). Turn it off on the About page.
+
+Artist names open artist pages, fetched fresh each time. Spotify's own mixes show on Home when Spotify reports
+them; they play in Spotify's order, and their track lists are not available to apps.
+
+Editing the queue never interrupts the current song. The change takes effect when it ends or you skip.
+
+Drag a song row or cover onto the queue button to add it; drag rows to reorder the queue or your own playlists.
 Playlist editing needs new permissions, so log out and connect once after updating.
 
 Stats shows Spotify's own top songs and artists for the last 4 weeks, 6 months or year.
