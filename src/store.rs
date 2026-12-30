@@ -1,5 +1,5 @@
 //! Keeps the Client ID and refresh token in Windows Credential Manager.
-use crate::api::Song;
+use crate::api::{Artist, Song};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -67,7 +67,8 @@ pub fn forget_session() {
 }
 
 fn to_json(s: &Song) -> Value {
-    json!([s.title, s.artist, s.album, s.ms, s.uri, s.art_url, s.album_id, s.artist_id])
+    let people: Vec<Value> = s.artists.iter().map(|a| json!([a.name, a.id])).collect();
+    json!([s.title, s.artist, s.album, s.ms, s.uri, s.art_url, s.album_id, s.artist_id, people])
 }
 
 fn from_json(v: &Value) -> Song {
@@ -81,6 +82,12 @@ fn from_json(v: &Value) -> Song {
         art_url: text(5),
         album_id: text(6),
         artist_id: text(7),
+        artists: v[8]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| Artist { name: a[0].as_str().unwrap_or_default().into(), id: a[1].as_str().unwrap_or_default().into() })
+            .collect(),
     }
 }
 

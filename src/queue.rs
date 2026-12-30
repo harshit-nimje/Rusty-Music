@@ -11,6 +11,8 @@ pub struct Queue {
     unshuffled: Vec<Song>,
     /// How far into `order` the list last handed to Spotify reaches.
     sent: usize,
+    /// The URIs in that list.
+    handed: Vec<String>,
 }
 
 impl Queue {
@@ -130,7 +132,13 @@ impl Queue {
     pub fn window(&mut self) -> (Vec<String>, usize) {
         let start = self.at.saturating_sub(20);
         self.sent = (start + 100).min(self.order.len());
-        (self.order.iter().skip(start).take(100).map(|s| s.uri.clone()).collect(), self.at - start)
+        self.handed = self.order.iter().skip(start).take(100).map(|s| s.uri.clone()).collect();
+        (self.handed.clone(), self.at - start)
+    }
+
+    /// Was this in the list Spotify was last given?
+    pub fn handed(&self, uri: &str) -> bool {
+        self.handed.iter().any(|u| u == uri)
     }
 }
 
