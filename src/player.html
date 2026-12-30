@@ -30,7 +30,7 @@ window.onSpotifyWebPlaybackSDKReady = () => {
     send({ type: 'state', shuffle: s.shuffle, repeat: s.repeat_mode, paused: s.paused, position: s.position, duration: s.duration,
       title: t.name, artist: t.artists.map(a => a.name).join(', '), artists: t.artists.map(a => [a.name, (a.uri || '').split(':')[2] || '']), album: t.album.name,
       artistId: ((t.artists[0] || {}).uri || '').split(':')[2] || '', albumId: (t.album.uri || '').split(':')[2] || '',
-      uri: t.uri, art: (t.album.images[0] || {}).url || '' });
+      uri: (t.linked_from && t.linked_from.uri) || t.uri, art: (t.album.images[0] || {}).url || '' });
   });
   player.connect();
 };

@@ -54,6 +54,16 @@ impl Queue {
         self.queued += 1;
     }
 
+    /// Adds a whole list, keeping its order.
+    pub fn add_all(&mut self, mut songs: Vec<Song>, next: bool) {
+        if next {
+            songs.reverse();
+        }
+        for song in songs {
+            self.add(song, next);
+        }
+    }
+
     pub fn move_upcoming(&mut self, from: usize, to: usize) -> bool {
         let len = self.upcoming().len();
         if from >= len || to >= len || from == to {
@@ -181,6 +191,15 @@ mod tests {
         q.window();
         assert!(!q.needs_refill());
         assert_eq!(q.extend(vec![song("3"), song("new"), song("new")]), 1);
+    }
+
+    #[test]
+    fn adds_a_whole_list_in_order() {
+        let mut q = Queue::default();
+        q.start(["a", "b"].map(song).to_vec(), 0, false);
+        q.add_all(["x", "y"].map(song).to_vec(), false);
+        q.add_all(["n", "m"].map(song).to_vec(), true);
+        assert_eq!(names(&q), ["n", "m", "x", "y", "b"]);
     }
 
     #[test]

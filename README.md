@@ -35,7 +35,7 @@ according to the artist's genre and keeps time with your PC's sound output (all 
 saved). Turn it off on the About page.
 
 Artist names open artist pages, fetched fresh each time. Spotify's own mixes show on Home when Spotify reports
-them; they play in Spotify's order, and their track lists are not available to apps.
+them; they open as a page with Play and Shuffle, but their track lists are not available to apps.
 
 Editing the queue never interrupts the current song. The change takes effect when it ends or you skip.
 
@@ -47,7 +47,9 @@ Stats shows Spotify's own top songs and artists for the last 4 weeks, 6 months o
 and artists, kept in `%LOCALAPPDATA%\Rusty Music\stats.json`.
 
 Search covers songs, artists, albums and playlists. Right-click a song to like it or jump to its artist
-or album. **Library** holds playlists, saved albums and followed artists. With Autoplay on (About page), the
+or album. Right-click a playlist or album (or use its ⋯) to play, shuffle or queue all of it. The mini player button on the
+now playing bar opens a small always-on-top window with synced lyrics. Covers are cached on disk, up to 300 MB.
+**Library** holds playlists, saved albums and followed artists. With Autoplay on (About page), the
 last song in your queue is followed by more from the same artist and your favourites. The clock button on the
 now playing sheet is a sleep timer. Restarting brings back your last queue, paused.
 

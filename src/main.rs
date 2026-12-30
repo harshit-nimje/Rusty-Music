@@ -64,6 +64,8 @@ struct Shared {
     awaiting: Mutex<Option<(String, Instant)>>,
     home: Mutex<Vec<home::Shelf>>,
     lyrics: Mutex<lyrics::Lyrics>,
+    /// The playlist or album the right-click menu is open for.
+    menu_list: Mutex<List>,
     mood: Mutex<aura::Mood>,
 }
 
@@ -317,6 +319,9 @@ fn apply_art(ui: &App, url: &str, image: slint::Image) {
         ui.set_artist_art(image.clone());
     }
     let mut now = ui.get_now();
+    if now.art_url != url && art::hq(&now.art_url) == url {
+        ui.set_big_art(image.clone());
+    }
     if now.art_url == url {
         now.art = image;
         ui.set_now(now);
@@ -399,10 +404,6 @@ fn open_page(ui: &App, ctx: &Ctx, page: &str) {
 }
 
 fn open_list(ui: &App, ctx: &Ctx, list: List) {
-    // Apps may not list the tracks of Spotify's own mixes, only play them.
-    if list.kind == Kind::Playlist && list.owner == api::MADE_BY_SPOTIFY {
-        return play_context(ui, ctx, list);
-    }
     go(ui, ctx, Dest::List(list));
 }
 
@@ -427,6 +428,90 @@ fn play_context(ui: &App, ctx: &Ctx, list: List) {
     });
 }
 
+/// Spotify answers this way for playlists whose songs apps may not read.
+fn unlistable(error: &str) -> bool {
+    error.contains("403") || error.contains("404")
+}
+
+fn list_songs(api: &Api, list: &List) -> Result<Vec<Song>, String> {
+    if list.kind == Kind::Album {
+        return Ok(browse::album(api, &list.id)?.1);
+    }
+    Ok(api::songs(&Value::Array(api.all(&format!("/playlists/{}/items?", list.id), 2000)?)))
+}
+
+fn random_below(n: usize) -> usize {
+    let mut bytes = [0u8; 4];
+    let _ = getrandom::fill(&mut bytes);
+    u32::from_le_bytes(bytes) as usize % n.max(1)
+}
+
+/// "play", "shuffle", "next" or "queue" for a playlist or album that is not necessarily on screen.
+fn list_action(ui: &App, ctx: &Ctx, list: List, action: String) {
+    if ctx.demo.load(Ordering::SeqCst) {
+        let songs = demo::songs().into_iter().filter(|s| list.kind != Kind::Album || s.album == list.name).collect();
+        return act_on(ui, ctx, list, &action, songs);
+    }
+    if list.owner == api::MADE_BY_SPOTIFY && (action == "next" || action == "queue") {
+        return ui.invoke_toast("Spotify doesn't let apps read this playlist's songs".into());
+    }
+    if list.owner == api::MADE_BY_SPOTIFY {
+        ui.set_shuffle(action == "shuffle");
+        return play_context(ui, ctx, list);
+    }
+    let (ctx, weak) = (ctx.clone(), ui.as_weak());
+    std::thread::spawn(move || {
+        let found = list_songs(&ctx.api, &list);
+        on_ui(&weak, move |ui| match found {
+            Ok(songs) => act_on(&ui, &ctx, list, &action, songs),
+            Err(e) if unlistable(&e) && (action == "play" || action == "shuffle") => {
+                ui.set_shuffle(action == "shuffle");
+                play_context(&ui, &ctx, list);
+            }
+            Err(e) if unlistable(&e) => ui.invoke_toast("Spotify doesn't let apps read this playlist's songs".into()),
+            Err(e) => ui.invoke_toast(e.into()),
+        });
+    });
+}
+
+fn act_on(ui: &App, ctx: &Ctx, list: List, action: &str, mut songs: Vec<Song>) {
+    if songs.is_empty() {
+        return ui.invoke_toast("Nothing to play there".into());
+    }
+    let now = ui.get_now();
+    let (idle, ours) = {
+        let q = ctx.queue.lock().unwrap();
+        let ours = q.current().is_some_and(|s| s.uri == now.uri.as_str() || (now.title == s.title.as_str() && now.artist == s.artist.as_str()));
+        (q.current().is_none(), ours)
+    };
+    let adding = action == "next" || action == "queue";
+    // Something this app did not order is playing: use Spotify's own queue, one song at a time.
+    if adding && !ours && !now.uri.is_empty() && !ctx.demo.load(Ordering::SeqCst) && !ctx.dirty.load(Ordering::SeqCst) {
+        // shortcut: 30 songs, because each is one request and Spotify rate limits them.
+        songs.truncate(30);
+        let device = ctx.play.lock().unwrap().device.clone();
+        let (ctx, weak) = (ctx.clone(), ui.as_weak());
+        std::thread::spawn(move || {
+            let count = songs.len();
+            let result = songs.iter().try_for_each(|s| ctx.api.add_to_spotify_queue(&device, &s.uri));
+            let note = result.err().unwrap_or_else(|| format!("Added {count} songs to Spotify's queue"));
+            on_ui(&weak, move |ui| ui.invoke_toast(note.into()));
+        });
+        return;
+    }
+    if !adding || idle {
+        let shuffled = action == "shuffle";
+        let start = if shuffled { random_below(songs.len()) } else { 0 };
+        ui.set_shuffle(shuffled);
+        save_prefs(ui);
+        return play_from(ui, ctx, songs, start);
+    }
+    let count = songs.len();
+    ctx.queue.lock().unwrap().add_all(songs, action == "next");
+    queue_edited(ui, ctx);
+    ui.invoke_toast(format!("Added {count} songs from {}", list.name).into());
+}
+
 /// Draws wherever we are now, from a clean slate.
 fn render(ui: &App, ctx: &Ctx) {
     let Some(dest) = ctx.here.lock().unwrap().clone() else { return };
@@ -440,6 +525,7 @@ fn render(ui: &App, ctx: &Ctx) {
     ui.set_can_save(false);
     ui.set_renaming(false);
     ui.set_can_back(!ctx.history.lock().unwrap().is_empty());
+    ui.set_locked(false);
     set_list(ui, ctx, Vec::new());
     show_lists(ui, ctx, Vec::new());
     show_shelves(ui, ctx, Vec::new());
@@ -581,6 +667,8 @@ fn render_list(ui: &App, ctx: &Ctx, list: List) {
     if list.kind == Kind::Artist {
         return render_artist(ui, ctx, list);
     }
+    ui.set_artist_art_url(list.art_url.as_str().into());
+    ui.set_artist_art(image_for(ctx, &list.art_url));
     if ctx.demo.load(Ordering::SeqCst) {
         set_list(ui, ctx, demo::songs().into_iter().filter(|s| s.album == list.name).collect());
     } else if list.kind == Kind::Album {
@@ -593,17 +681,24 @@ fn render_list(ui: &App, ctx: &Ctx, list: List) {
                 set_list(ui, ctx, songs);
             },
         );
+    } else if list.owner == api::MADE_BY_SPOTIFY {
+        ui.set_locked(true);
     } else {
         load(
             ui,
             ctx,
             move |api| {
                 let me = api.get("/me")?["id"].as_str().unwrap_or_default().to_string();
-                let items = api.all(&format!("/playlists/{}/items?", list.id), 2000)?;
+                let items = match api.all(&format!("/playlists/{}/items?", list.id), 2000) {
+                    Ok(items) => items,
+                    Err(e) if unlistable(&e) => return Ok(None),
+                    Err(e) => return Err(e),
+                };
                 let total = items.len();
-                Ok((me, total, api::songs(&Value::Array(items))))
+                Ok(Some((me, total, api::songs(&Value::Array(items)))))
             },
-            |ui, ctx, (me, total, songs)| {
+            |ui, ctx, found| {
+                let Some((me, total, songs)) = found else { return ui.set_locked(true) };
                 let open = ctx.open.lock().unwrap().clone();
                 ui.set_can_reorder(open.owner == me || open.collaborative);
                 // Skipped items (podcasts, local files) would shift row numbers.
@@ -714,14 +809,36 @@ fn toggle_like(ui: &App, ctx: &Ctx, uri: String) {
     if uri.is_empty() {
         return;
     }
-    let ctx2 = ctx.clone();
-    check_liked(ui, ctx, uri, move |ui, uri, liked| {
-        let (save, song) = (!liked, uri.to_string());
-        set_saved(ui, &ctx2, song.clone(), save, move |ui| {
-            if ui.get_now().uri == song.as_str() {
-                ui.set_liked(save);
+    if uri.starts_with("spotify:") && !uri.starts_with("spotify:track:") {
+        return ui.invoke_toast("Only Spotify songs can be liked".into());
+    }
+    // The heart on screen decides, and changes at once; a refusal puts it back.
+    let menu = ui.global::<Menu>();
+    let now = ui.get_now().uri == uri.as_str();
+    let save = !if now { ui.get_liked() } else { menu.get_liked() };
+    let show = |ui: &App, uri: &str, liked: bool| {
+        if ui.get_now().uri == uri {
+            ui.set_liked(liked);
+        }
+        if ui.global::<Menu>().get_track().uri == uri {
+            ui.global::<Menu>().set_liked(liked);
+        }
+    };
+    show(ui, &uri, save);
+    let note = if save { "Added to Liked" } else { "Removed from Liked" };
+    if ctx.demo.load(Ordering::SeqCst) {
+        set_saved(ui, ctx, uri, save, move |ui| ui.invoke_toast(note.into()));
+        return;
+    }
+    let (ctx, weak) = (ctx.clone(), ui.as_weak());
+    std::thread::spawn(move || {
+        let result = ctx.api.set_in_library(&uri, save);
+        on_ui(&weak, move |ui| match result {
+            Ok(()) => ui.invoke_toast(note.into()),
+            Err(e) => {
+                show(&ui, &uri, !save);
+                ui.invoke_toast(e.into());
             }
-            ui.invoke_toast(if save { "Added to Liked".into() } else { "Removed from Liked".into() });
         });
     });
 }
@@ -877,7 +994,7 @@ fn on_message(ui: &Weak<App>, ctx: &Ctx, msg: Value) {
                 album: text("album"),
                 ms: msg["duration"].as_u64().unwrap_or(0),
                 uri: text("uri"),
-                art_url: text("art"),
+                art_url: art::thumb(&text("art")),
                 album_id: text("albumId"),
                 artist_id: text("artistId"),
             };
@@ -974,6 +1091,10 @@ fn wrap(words: &[lyrics::Word], cols: usize) -> Vec<Vec<LyricWord>> {
         i = end;
     }
     rows
+}
+
+fn plain_line(words: &[lyrics::Word]) -> String {
+    words.iter().map(|w| format!("{}{}", w.text, if w.space { " " } else { "" })).collect::<String>().trim().into()
 }
 
 /// Rebuilds the lyric rows for the space there is now.
@@ -1211,6 +1332,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         awaiting: Default::default(),
         home: Default::default(),
         lyrics: Default::default(),
+        menu_list: Default::default(),
         mood: Default::default(),
     });
 
@@ -1354,15 +1476,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     on!(on_play_all, |ui, ctx, shuffled| {
         let songs = ctx.songs.lock().unwrap().clone();
+        if ui.get_locked() {
+            ui.set_shuffle(shuffled);
+            save_prefs(&ui);
+            let open = ctx.open.lock().unwrap().clone();
+            return play_context(&ui, &ctx, open);
+        }
         if songs.is_empty() {
             return;
         }
-        let mut start = 0;
-        if shuffled {
-            let mut bytes = [0u8; 4];
-            let _ = getrandom::fill(&mut bytes);
-            start = u32::from_le_bytes(bytes) as usize % songs.len();
-        }
+        let start = if shuffled { random_below(songs.len()) } else { 0 };
         ui.set_shuffle(shuffled);
         save_prefs(&ui);
         play_from(&ui, &ctx, songs, start);
@@ -1477,6 +1600,113 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.global::<Menu>().set_liked(liked);
                 }
             });
+        });
+    }
+
+    {
+        let (weak, shared) = (ui.as_weak(), ctx.clone());
+        ui.global::<Menu>().on_list_opened(move |shelf, index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let list = match shelf {
+                -2 => Some(shared.open.lock().unwrap().clone()),
+                -1 => shared.lists.lock().unwrap().get(index as usize).cloned(),
+                _ => shared.shelves.lock().unwrap().get(shelf as usize).and_then(|s| match s.items.get(index as usize) {
+                    Some(home::Item::List(l)) => Some(l.clone()),
+                    _ => None,
+                }),
+            };
+            let Some(list) = list.filter(|l| l.kind != Kind::Artist) else { return };
+            let menu = ui.global::<Menu>();
+            menu.set_track(Track {
+                title: list.name.as_str().into(),
+                artist: list.info.as_str().into(),
+                art: image_for(&shared, &list.art_url),
+                art_url: list.art_url.as_str().into(),
+                ..Default::default()
+            });
+            *shared.menu_list.lock().unwrap() = list;
+            menu.set_open(true);
+        });
+        let (weak, shared) = (ui.as_weak(), ctx.clone());
+        ui.global::<Menu>().on_list_action(move |action| {
+            let Some(ui) = weak.upgrade() else { return };
+            let list = shared.menu_list.lock().unwrap().clone();
+            match action.as_str() {
+                "open" => open_list(&ui, &shared, list),
+                "spotify" => {
+                    let _ = open::that(format!("https://open.spotify.com/{}/{}", list.kind.name(), list.id));
+                }
+                _ => list_action(&ui, &shared, list, action.to_string()),
+            }
+        });
+    }
+
+    // The mini player is a second window that mirrors the main one.
+    let mini = Rc::new(MiniPlayer::new()?);
+    {
+        macro_rules! forward {
+            ($on:ident, $invoke:ident) => {{
+                let weak = ui.as_weak();
+                mini.$on(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.$invoke();
+                    }
+                });
+            }};
+        }
+        forward!(on_toggle, invoke_toggle);
+        forward!(on_next, invoke_next);
+        forward!(on_prev, invoke_prev);
+        let weak = ui.as_weak();
+        mini.on_like(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_toggle_like(ui.get_now().uri);
+            }
+        });
+        let weak = ui.as_weak();
+        mini.on_seek(move |v| {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_seek(v);
+            }
+        });
+        let weak = ui.as_weak();
+        mini.on_show_main(move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = ui.show();
+                ui.window().set_minimized(false);
+            }
+        });
+        let mini = mini.clone();
+        ui.on_open_mini(move || {
+            let _ = mini.show();
+        });
+    }
+    let mirror = Timer::default();
+    {
+        let (weak, ctx, mini) = (ui.as_weak(), ctx.clone(), mini.clone());
+        mirror.start(TimerMode::Repeated, std::time::Duration::from_millis(100), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !mini.window().is_visible() {
+                return;
+            }
+            mini.global::<T>().set_mono(ui.global::<T>().get_mono());
+            mini.global::<T>().set_hot(ui.global::<T>().get_hot());
+            mini.set_now(ui.get_now());
+            mini.set_playing(ui.get_playing());
+            mini.set_liked(ui.get_liked());
+            mini.set_progress(ui.get_progress());
+            let lyrics = ctx.lyrics.lock().unwrap();
+            let at = ui.get_lyric_line().max(0) as isize;
+            let lines: Vec<SharedString> = (at - 2..=at + 2)
+                .map(|i| usize::try_from(i).ok().and_then(|i| lyrics.lines.get(i)).map_or_else(String::new, |l| plain_line(&l.words)).into())
+                .collect();
+            let hint = match (lyrics.lines.is_empty(), lyrics.plain.is_empty()) {
+                (false, _) => SharedString::default(),
+                (true, false) => "This song has no synced lyrics.".into(),
+                (true, true) => ui.get_lyrics_hint(),
+            };
+            mini.set_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
+            mini.set_hint(hint);
         });
     }
 
@@ -1777,9 +2007,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (weak, ctx) = (ui.as_weak(), ctx.clone());
         let mut song = slint::SharedString::default();
         let mut cols = 0;
+        let mini = mini.clone();
         karaoke.start(TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
             let Some(ui) = weak.upgrade() else { return };
-            if !(ui.get_expanded() && ui.get_lyrics_open()) {
+            if !(ui.get_expanded() && ui.get_lyrics_open() || mini.window().is_visible()) {
                 song = Default::default();
                 return;
             }
@@ -1809,8 +2040,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let (weak, ctx) = (ui.as_weak(), ctx.clone());
         let armed = Rc::new(std::cell::Cell::new(false));
+        let mut big = String::new();
         ticker.start(TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
             let Some(ui) = weak.upgrade() else { return };
+            let want = if ui.get_expanded() { art::hq(&ui.get_now().art_url) } else { big.clone() };
+            if want != big {
+                ui.set_big_art(image_for(&ctx, &want));
+                big = want;
+            }
             if ui.get_playing() {
                 let now = ui.get_now();
                 let mut stats = ctx.stats.lock().unwrap();

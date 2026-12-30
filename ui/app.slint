@@ -1,4 +1,4 @@
-import { ListView, AboutSlint } from "std-widgets.slint";
+import { ListView, ScrollView, AboutSlint } from "std-widgets.slint";
 import "../assets/fonts/BricolageGrotesque_800ExtraBold.ttf";
 import "../assets/fonts/BricolageGrotesque_500Medium.ttf";
 import "../assets/fonts/Manrope_500Medium.ttf";
@@ -45,10 +45,17 @@ export global Menu {
     in-out property <length> x;
     in-out property <length> y;
     in-out property <int> row;
-    // 0 the actions, 1 the playlist picker
+    // 0 the actions, 1 the playlist picker, 2 a whole playlist or album
     in-out property <int> level;
     in-out property <bool> liked;
     callback opened(Track);
+    // shelf -1 is the Library list, -2 the page that is open.
+    callback list-opened(int, int);
+    callback list-action(string);
+    public function show-list(shelf: int, index: int, at-x: length, at-y: length) {
+        self.x = at-x; self.y = at-y; self.row = -1; self.level = 2;
+        self.list-opened(shelf, index);
+    }
     public function show(t: Track, at-x: length, at-y: length, at-row: int) {
         self.track = t; self.x = at-x; self.y = at-y; self.row = at-row; self.level = 0; self.open = true;
         self.opened(t);
@@ -381,6 +388,7 @@ component CardView inherits Rectangle {
     in property <Card> card;
     callback open;
     callback need-art;
+    callback menu(length, length);
     property <bool> dragged;
     width: 176px; height: 236px;
     pure function track() -> Track {
@@ -396,6 +404,8 @@ component CardView inherits Rectangle {
                 root.dragged = false;
                 if (e.button == PointerEventButton.right && root.card.uri != "") {
                     Menu.show(root.track(), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, -1);
+                } else if (e.button == PointerEventButton.right) {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
             if ((e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && Drag.active) {
@@ -422,9 +432,14 @@ component CardView inherits Rectangle {
                 x: 0px; y: 0px; width: 176px; height: 176px; border-radius: 8px; background: T.panel; clip: true;
                 Image { source: root.card.art; width: parent.width; height: parent.height; }
             }
-            Marquee { x: 0px; y: 184px; width: parent.width; height: 22px; text: root.card.title; weight: 700; tint: ta.has-hover ? T.hot : T.ink; }
+            Marquee { x: 0px; y: 184px; width: parent.width - (root.card.uri == "" ? 28px : 0px); height: 22px; text: root.card.title; weight: 700; tint: ta.has-hover ? T.hot : T.ink; }
             if root.card.uri != "": Names { x: 0px; y: 206px; width: parent.width; font-size: 12px; people: root.card.artists; }
             if root.card.uri == "": Marquee { x: 0px; y: 206px; width: parent.width; height: 18px; text: root.card.sub; tint: T.dim; font-size: 12px; }
+            if root.card.uri == "": Rectangle {
+                x: 150px; y: 182px; width: 26px; height: 26px;
+                Icon { x: 4px; y: 4px; source: @image-url("../assets/icons/more.svg"); colorize: dots.has-hover ? T.hot : T.dim; }
+                dots := TouchArea { mouse-cursor: pointer; clicked => { root.menu(self.absolute-position.x, self.absolute-position.y + 26px); } }
+            }
         }
     }
 }
@@ -433,6 +448,7 @@ component Carousel inherits Rectangle {
     in property <Shelf> shelf;
     callback open(int);
     callback need-art(int);
+    callback menu(int, length, length);
     height: 296px;
     property <length> step: 196px;
     property <length> furthest: max(0px, shelf.cards.length * step - 20px - self.width);
@@ -462,6 +478,7 @@ component Carousel inherits Rectangle {
                     x: i * root.step; y: 0px; card: card;
                     open => { root.open(i); }
                     need-art => { root.need-art(i); }
+                    menu(x, y) => { root.menu(i, x, y); }
                 }
             }
         }
@@ -600,6 +617,10 @@ export component App inherits Window {
     in-out property <[Track]> tracks;
     in-out property <[Playlist]> playlists;
     in-out property <Track> now;
+    in-out property <image> big-art;
+    // A playlist Spotify will play but not list.
+    in-out property <bool> locked;
+    callback open-mini;
     in-out property <bool> playing;
     in-out property <float> progress;
     in-out property <string> elapsed: "0:00";
@@ -802,6 +823,11 @@ export component App inherits Window {
                             alignment: center;
                             RoundButton { icon: @image-url("../assets/icons/left.svg"); clicked => { root.back(); keys.focus(); } }
                         }
+                        if (root.page == "playlist" || root.page == "album") && !root.locked: VerticalLayout {
+                            alignment: center;
+                            Rectangle { width: 72px; height: 72px; border-radius: 6px; clip: true; background: T.line;
+                                Image { source: root.artist-art; width: parent.width; height: parent.height; } }
+                        }
                         if !root.renaming: HorizontalLayout {
                             spacing: 12px; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; alignment: start;
                             if root.page != "artist": Display { text: root.headline; font-size: root.page == "home" ? 40px : 56px; max-width: root.width - 320px; }
@@ -844,6 +870,11 @@ export component App inherits Window {
                             text: root.saved ? "Saved" : "Save";
                             clicked => { root.toggle-saved(); keys.focus(); }
                         }
+                        if root.page == "playlist" || root.page == "album": Rectangle {
+                            width: 40px;
+                            RoundButton { x: 0px; icon: @image-url("../assets/icons/more.svg");
+                                clicked => { Menu.show-list(-2, 0, self.absolute-position.x, self.absolute-position.y + 40px); } }
+                        }
                         Pill {
                             height: 40px;
                             text: "Sort: " + (root.sort == 0 ? "default" : root.sort == 1 ? "title" : root.sort == 2 ? "artist" : root.sort == 3 ? "album" : "length");
@@ -855,7 +886,14 @@ export component App inherits Window {
                             edited => { root.refine(); }
                         }
                     }
-                    if root.view == "tracks": ListView {
+                    if root.locked: VerticalLayout {
+                        alignment: start; spacing: 14px;
+                        HorizontalLayout { alignment: start;
+                            Rectangle { width: 240px; height: 240px; border-radius: 12px; clip: true; background: T.panel;
+                                Image { source: root.artist-art; width: parent.width; height: parent.height; } } }
+                        Label { text: "Spotify doesn't let apps list the songs in this playlist. Play and Shuffle still work."; color: T.dim; }
+                    }
+                    if root.view == "tracks" && !root.locked: ListView {
                         for track[i] in root.tracks: TrackRow {
                             track: track; number: i + 1;
                             current: track.uri == root.now.uri; moving: root.playing;
@@ -889,10 +927,12 @@ export component App inherits Window {
                             visible: root.stat-source == 0;
                             text: "   " + root.stat-liked + " liked songs  ·  " + root.stat-lists + " playlists"; color: T.dim; } }
                     }
-                    if root.page == "stats": Flickable {
+                    if root.page == "stats": ScrollView {
+                        mouse-drag-pan-enabled: false;
+                        content-width: self.visible-width;
                         content-height: stats-column.preferred-height;
                         stats-column := VerticalLayout {
-                            width: parent.width; spacing: 28px; padding-bottom: 24px;
+                            x: 0px; y: 0px; width: parent.visible-width; padding-right: 8px; spacing: 28px; padding-bottom: 24px;
                             if root.stat-source == 0: HorizontalLayout {
                                 spacing: 48px;
                                 Ranking { title: "Top songs"; items: root.top-songs; }
@@ -916,11 +956,12 @@ export component App inherits Window {
                             }
                         }
                     }
-                    if root.view == "artist": Flickable {
-                        interactive: false;
+                    if root.view == "artist": ScrollView {
+                        mouse-drag-pan-enabled: false;
+                        content-width: self.visible-width;
                         content-height: artist-column.preferred-height;
                         artist-column := VerticalLayout {
-                            width: parent.width; alignment: start; spacing: 20px; padding-bottom: 24px;
+                            x: 0px; y: 0px; width: parent.visible-width; padding-right: 8px; alignment: start; spacing: 20px; padding-bottom: 24px;
                             HorizontalLayout {
                                 height: 208px; spacing: 28px;
                                 Rectangle {
@@ -952,18 +993,21 @@ export component App inherits Window {
                                 shelf: shelf;
                                 open(i) => { root.open-card(s, i); keys.focus(); }
                                 need-art(i) => { root.need-card-art(s, i); }
+                                menu(i, x, y) => { Menu.show-list(s, i, x, y); }
                             }
                         }
                     }
-                    if root.page == "home": Flickable {
-                        interactive: false;
+                    if root.page == "home": ScrollView {
+                        mouse-drag-pan-enabled: false;
+                        content-width: self.visible-width;
                         content-height: shelves-column.preferred-height;
                         shelves-column := VerticalLayout {
-                            width: parent.width; alignment: start; spacing: 20px; padding-bottom: 24px;
+                            x: 0px; y: 0px; width: parent.visible-width; padding-right: 8px; alignment: start; spacing: 20px; padding-bottom: 24px;
                             for shelf[s] in root.shelves: Carousel {
                                 shelf: shelf;
                                 open(i) => { root.open-card(s, i); keys.focus(); }
                                 need-art(i) => { root.need-card-art(s, i); }
+                                menu(i, x, y) => { Menu.show-list(s, i, x, y); }
                             }
                         }
                     }
@@ -988,11 +1032,27 @@ export component App inherits Window {
                                     Label { text: p.info; color: T.dim; }
                                 }
                             }
-                            pa := TouchArea { mouse-cursor: pointer; clicked => { root.open-playlist(i); keys.focus(); } }
+                            pa := TouchArea {
+                                mouse-cursor: pointer; clicked => { root.open-playlist(i); keys.focus(); }
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                        Menu.show-list(-1, i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    }
+                                }
+                            }
+                            if p.info != "Artist": Rectangle {
+                                x: parent.width - 64px; y: 26px; width: 36px; height: 36px;
+                                Icon { x: 9px; y: 9px; source: @image-url("../assets/icons/more.svg"); colorize: dots.has-hover ? T.hot : T.dim; }
+                                dots := TouchArea { mouse-cursor: pointer; clicked => { Menu.show-list(-1, i, self.absolute-position.x, self.absolute-position.y + 36px); } }
+                            }
                         }
                     }
-                    if root.page == "about": VerticalLayout {
-                        alignment: start; spacing: 14px;
+                    if root.page == "about": ScrollView {
+                        mouse-drag-pan-enabled: false;
+                        content-width: self.visible-width;
+                        content-height: about-column.preferred-height;
+                        about-column := VerticalLayout {
+                        x: 0px; y: 0px; width: parent.visible-width; alignment: start; spacing: 14px;
                         Label { text: "Rusty Music is an unofficial hobby client. Music, artwork and data come from Spotify."; }
                         Label { text: "Lyrics by AMLL TTML Database and LRCLIB."; color: T.dim; }
                         Label { text: "Space play/pause   ·   Ctrl+K search   ·   Esc close   ·   Alt+← back"; color: T.dim; }
@@ -1003,17 +1063,20 @@ export component App inherits Window {
                         HorizontalLayout { alignment: start; Pill { text: root.aura ? "Turn aura off" : "Turn aura on"; clicked => { root.aura = !root.aura; root.mode-changed(); } } }
                         HorizontalLayout { alignment: start; Pill { text: "Log out"; clicked => { root.logout(); } } }
                     }
+                    }
                 }
             }
 
             // Player bar
-            Rectangle {
+            bar := Rectangle {
+                // Both sides are this wide, so the transport sits in the true centre.
+                property <length> side: clamp(root.width * 0.27, 250px, 340px);
                 height: 108px; background: T.panel.with-alpha(0.82);
                 Rectangle { y: 0px; height: 1px; background: T.line; }
                 HorizontalLayout {
-                    padding-left: 24px; padding-right: 32px; spacing: 24px;
+                    padding-left: 20px; padding-right: 20px; spacing: 16px;
                     HorizontalLayout {
-                        width: 300px; spacing: 14px;
+                        width: bar.side; spacing: 12px;
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
@@ -1053,7 +1116,7 @@ export component App inherits Window {
                         }
                         VerticalLayout {
                             alignment: center;
-                            RoundButton { size: 32px; icon: @image-url("../assets/icons/heart.svg"); on: root.liked;
+                            RoundButton { size: 32px; icon: root.liked ? @image-url("../assets/icons/heart-fill.svg") : @image-url("../assets/icons/heart.svg"); on: root.liked;
                                 clicked => { root.toggle-like(root.now.uri); keys.focus(); } }
                         }
                     }
@@ -1063,9 +1126,9 @@ export component App inherits Window {
                             alignment: center; spacing: 8px;
                             VerticalLayout { alignment: center; RoundButton { size: 32px; icon: @image-url("../assets/icons/shuffle.svg"); on: root.shuffle;
                                 clicked => { root.shuffle = !root.shuffle; root.shuffle-changed(); } } }
-                            RoundButton { icon: root.ic-prev; clicked => { root.prev(); } }
+                            VerticalLayout { alignment: center; RoundButton { icon: root.ic-prev; clicked => { root.prev(); } } }
                             RoundButton { icon: root.playing ? root.ic-pause : root.ic-play; solid: true; size: 46px; clicked => { root.toggle(); } }
-                            RoundButton { icon: root.ic-next; clicked => { root.next(); } }
+                            VerticalLayout { alignment: center; RoundButton { icon: root.ic-next; clicked => { root.next(); } } }
                             VerticalLayout { alignment: center; RoundButton { size: 32px; on: root.repeat > 0;
                                 icon: root.repeat == 2 ? @image-url("../assets/icons/repeat-one.svg") : @image-url("../assets/icons/repeat.svg");
                                 clicked => { root.repeat = mod(root.repeat + 1, 3); root.mode-changed(); } } }
@@ -1077,24 +1140,22 @@ export component App inherits Window {
                             Label { text: root.now.time; color: T.dim; font-size: 11px; width: 36px; }
                         }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        RoundButton { icon: @image-url("../assets/icons/lyrics.svg"); clicked => { root.expanded = true; root.lyrics-open = true; keys.focus(); } }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        queue-button := RoundButton {
-                            icon: @image-url("../assets/icons/queue.svg"); on: root.page == "queue" || Drag.active; size: Drag.active ? 48px : 40px;
-                            property <length> centre-x: self.absolute-position.x + self.width / 2;
-                            property <length> centre-y: self.absolute-position.y + self.height / 2;
-                            changed centre-x => { Drag.queue-x = self.centre-x; }
-                            changed centre-y => { Drag.queue-y = self.centre-y; }
-                            init => { Drag.queue-x = self.centre-x; Drag.queue-y = self.centre-y; }
-                            clicked => { root.open-page("queue"); keys.focus(); }
-                        }
-                    }
                     HorizontalLayout {
-                        width: 130px; spacing: 6px;
+                        width: bar.side; spacing: 6px; alignment: end;
+                        VerticalLayout { alignment: center; RoundButton { size: 32px; icon: @image-url("../assets/icons/mini.svg"); clicked => { root.open-mini(); keys.focus(); } } }
+                        VerticalLayout { alignment: center; RoundButton { size: 32px; icon: @image-url("../assets/icons/lyrics.svg"); clicked => { root.expanded = true; root.lyrics-open = true; keys.focus(); } } }
+                        VerticalLayout {
+                            alignment: center;
+                            queue-button := RoundButton {
+                                icon: @image-url("../assets/icons/queue.svg"); on: root.page == "queue" || Drag.active; size: Drag.active ? 40px : 32px;
+                                property <length> centre-x: self.absolute-position.x + self.width / 2;
+                                property <length> centre-y: self.absolute-position.y + self.height / 2;
+                                changed centre-x => { Drag.queue-x = self.centre-x; }
+                                changed centre-y => { Drag.queue-y = self.centre-y; }
+                                init => { Drag.queue-x = self.centre-x; Drag.queue-y = self.centre-y; }
+                                clicked => { root.open-page("queue"); keys.focus(); }
+                            }
+                        }
                         VerticalLayout {
                             alignment: center;
                             RoundButton {
@@ -1106,7 +1167,7 @@ export component App inherits Window {
                                 }
                             }
                         }
-                        VerticalLayout { alignment: center; Seek { value: root.volume; picked(v) => { root.set-volume(v); } } }
+                        VerticalLayout { width: 80px; alignment: center; Seek { value: root.volume; picked(v) => { root.set-volume(v); } } }
                     }
                 }
             }
@@ -1128,7 +1189,7 @@ export component App inherits Window {
                 width: parent.side * (root.playing ? 1 : 0.95); height: self.width;
                 border-radius: 16px; background: T.panel; clip: true;
                 drop-shadow-blur: 40px; drop-shadow-color: #00000080;
-                Image { source: root.now.art; width: parent.width; height: parent.height; }
+                Image { source: root.big-art.width > 0 ? root.big-art : root.now.art; width: parent.width; height: parent.height; }
                 animate x, y, width, height { duration: 420ms; easing: cubic-bezier(0.2, 0.85, 0.2, 1); }
             }
             VerticalLayout {
@@ -1206,7 +1267,7 @@ export component App inherits Window {
             }
             RoundButton {
                 x: parent.width - 208px; y: 20px; on: root.liked;
-                icon: @image-url("../assets/icons/heart.svg");
+                icon: root.liked ? @image-url("../assets/icons/heart-fill.svg") : @image-url("../assets/icons/heart.svg");
                 clicked => { root.toggle-like(root.now.uri); keys.focus(); }
             }
             RoundButton {
@@ -1255,7 +1316,7 @@ export component App inherits Window {
                     MenuItem { icon: root.ic-play; text: "Play"; clicked => { root.play-track(Menu.track); Menu.open = false; keys.focus(); } }
                     MenuItem { icon: root.ic-next; text: "Play next"; clicked => { root.queue-track(Menu.track, true); Menu.open = false; keys.focus(); } }
                     MenuItem { icon: @image-url("../assets/icons/queue.svg"); text: "Add to queue"; clicked => { root.queue-track(Menu.track, false); Menu.open = false; keys.focus(); } }
-                    MenuItem { icon: @image-url("../assets/icons/heart.svg"); text: Menu.liked ? "Remove from Liked" : "Add to Liked"; clicked => { root.toggle-like(Menu.track.uri); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: Menu.liked ? @image-url("../assets/icons/heart-fill.svg") : @image-url("../assets/icons/heart.svg"); text: Menu.liked ? "Remove from Liked" : "Add to Liked"; clicked => { root.toggle-like(Menu.track.uri); Menu.open = false; keys.focus(); } }
                     MenuItem { icon: @image-url("../assets/icons/playlists.svg"); text: "Add to playlist  ›"; clicked => { root.load-my-lists(); Menu.level = 1; } }
                     if Menu.track.artist-id != "": MenuItem { icon: @image-url("../assets/icons/search.svg"); text: "Go to artist"; clicked => { Nav.artist(Menu.track.artist-id, Menu.track.artists.length > 0 ? Menu.track.artists[0].name : Menu.track.artist); Menu.open = false; keys.focus(); } }
                     if Menu.track.album-id != "": MenuItem { icon: @image-url("../assets/icons/right.svg"); text: "Go to album"; clicked => { root.expanded = false; Nav.album(Menu.track.album-id, Menu.track.album); Menu.open = false; keys.focus(); } }
@@ -1265,6 +1326,14 @@ export component App inherits Window {
                         clicked => { root.remove-row(Menu.row); Menu.open = false; keys.focus(); }
                     }
                     MenuItem { icon: @image-url("../assets/icons/external.svg"); text: "Open in Spotify"; clicked => { root.open-track(Menu.track); Menu.open = false; keys.focus(); } }
+                }
+                if Menu.level == 2: VerticalLayout {
+                    MenuItem { icon: root.ic-play; text: "Play"; clicked => { Menu.list-action("play"); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: @image-url("../assets/icons/shuffle.svg"); text: "Shuffle"; clicked => { Menu.list-action("shuffle"); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: root.ic-next; text: "Play next"; clicked => { Menu.list-action("next"); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: @image-url("../assets/icons/queue.svg"); text: "Add all to queue"; clicked => { Menu.list-action("queue"); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: @image-url("../assets/icons/right.svg"); text: "Open"; clicked => { Menu.list-action("open"); Menu.open = false; keys.focus(); } }
+                    MenuItem { icon: @image-url("../assets/icons/external.svg"); text: "Open in Spotify"; clicked => { Menu.list-action("spotify"); Menu.open = false; keys.focus(); } }
                 }
                 if Menu.level == 1: VerticalLayout {
                     MenuItem { icon: @image-url("../assets/icons/left.svg"); text: "Back"; clicked => { Menu.level = 0; } }
@@ -1301,6 +1370,67 @@ export component App inherits Window {
             opacity: root.notice == "" ? 0 : 1; visible: self.opacity > 0;
             animate y, opacity { duration: 220ms; easing: ease-out; }
             note := Label { text: root.notice; color: T.bg; font-weight: 700; horizontal-alignment: center; }
+        }
+    }
+}
+
+// Small window that stays above other apps: synced lyrics over a compact player.
+export component MiniPlayer inherits Window {
+    title: "Rusty Music mini";
+    icon: @image-url("../assets/logo.svg");
+    always-on-top: true;
+    preferred-width: 360px; preferred-height: 340px;
+    min-width: 300px; min-height: 220px;
+    background: T.bg;
+    default-font-family: T.body;
+    in property <Track> now;
+    in property <bool> playing;
+    in property <bool> liked;
+    in property <float> progress;
+    // Five lines, the middle one being sung.
+    in property <[string]> lines;
+    in property <string> hint;
+    callback toggle;
+    callback next;
+    callback prev;
+    callback like;
+    callback seek(float);
+    callback show-main;
+
+    VerticalLayout {
+        padding: 12px; spacing: 8px;
+        Rectangle {
+            vertical-stretch: 1; min-height: 60px; clip: true;
+            if root.hint == "": VerticalLayout {
+                alignment: center; spacing: 6px;
+                for line[i] in root.lines: Text {
+                    text: line; wrap: word-wrap; horizontal-alignment: center;
+                    font-family: T.display; font-weight: 800;
+                    font-size: i == 2 ? 20px : 14px;
+                    color: i == 2 ? T.hot : T.ink;
+                    opacity: i == 2 ? 1 : i == 1 || i == 3 ? 0.55 : 0.25;
+                }
+            }
+            if root.hint != "": Label { width: parent.width; height: parent.height; text: root.hint; color: T.dim; wrap: word-wrap; horizontal-alignment: center; }
+        }
+        HorizontalLayout {
+            height: 44px; spacing: 10px;
+            Rectangle { width: 44px; height: 44px; border-radius: 6px; clip: true; background: T.line;
+                Image { source: root.now.art; width: parent.width; height: parent.height; } }
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                Marquee { text: root.now.title == "" ? "Nothing playing" : root.now.title; weight: 700; }
+                Marquee { text: root.now.artist; tint: T.dim; font-size: 12px; }
+            }
+        }
+        Seek { value: root.progress; picked(v) => { root.seek(v); } }
+        HorizontalLayout {
+            alignment: center; spacing: 10px; height: 44px;
+            VerticalLayout { alignment: center; RoundButton { size: 32px; icon: root.liked ? @image-url("../assets/icons/heart-fill.svg") : @image-url("../assets/icons/heart.svg"); on: root.liked; clicked => { root.like(); } } }
+            VerticalLayout { alignment: center; RoundButton { size: 36px; icon: @image-url("../assets/icons/prev.svg"); clicked => { root.prev(); } } }
+            VerticalLayout { alignment: center; RoundButton { size: 44px; solid: true; icon: root.playing ? @image-url("../assets/icons/pause.svg") : @image-url("../assets/icons/play.svg"); clicked => { root.toggle(); } } }
+            VerticalLayout { alignment: center; RoundButton { size: 36px; icon: @image-url("../assets/icons/next.svg"); clicked => { root.next(); } } }
+            VerticalLayout { alignment: center; RoundButton { size: 32px; icon: @image-url("../assets/icons/up.svg"); clicked => { root.show-main(); } } }
         }
     }
 }
